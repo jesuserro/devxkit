@@ -13,7 +13,8 @@ install tools, activate host configuration or change repository settings.
 | Python namespace | `devxkit` | No old module shim. Update imports before switching environments. |
 | CLI | `devxkit` | `devx` points to the same `devxkit.main:app`; output identifies `devxkit`. |
 | Product table | `[devxkit.agent]`, `[devxkit.skills]` | Read `[devx.*]` only if the entire canonical table is absent. Never merge authorities. |
-| Public environment variables | `DEVXKIT_DOTFILES_ROOT`, `DEVXKIT_REPOS_FILE`, `DEVXKIT_WORKSPACE_DOGFOOD` | Old `DEVX_*` aliases are read only when the canonical variable is absent. `DOTFILES_ROOT` remains an external compatibility setting. |
+| Workstation root | `WORKSTATIONKIT_ROOT`, default `~/workstationkit` | Then `DEVXKIT_DOTFILES_ROOT` / `DEVX_DOTFILES_ROOT`, then applicable `DOTFILES_ROOT`, `DOTFILES_DIR`, or `DOTFILES_SOURCE`. Never defaults to the removed `~/dotfiles`. |
+| Other public environment variables | `DEVXKIT_REPOS_FILE`, `DEVXKIT_WORKSPACE_DOGFOOD` | Old `DEVX_*` aliases are read only when the canonical variable is absent. |
 | GitNexus inventory | `${XDG_CONFIG_HOME:-~/.config}/devxkit/repos.toml` | Read the old `devx/repos.toml` only if the new path is absent. No implicit copy, rewrite or index refresh. Explicit `--inventory` still wins. |
 | Packaged assets and skills | `src/devxkit/assets/skills/devxkit/devxkit-*` | Seven known former product skill IDs resolve to their canonical skill when no exact old record exists. Custom IDs are unchanged. |
 | Skill ownership manifest | `.devxkit-skills-manifest.json`, owner `devxkit` | Explicit install/export can consume `.devx-skills-manifest.json`, owner `devx`; digest-verified, unmodified old skills retire only on a conflict-free apply. Both manifests together are refused. |
@@ -37,7 +38,10 @@ not a multi-directory transaction; retain the backup for I/O-failure recovery.
 
 The executable alias does **not** satisfy old wrappers that require the exact
 `devx 0.9.10` version string. Do not install the new wheel under live old
-Dotfiles delegators and assume they will continue working.
+Dotfiles delegators and assume they will continue working. Current
+WorkstationKit does not provide the retired Chezmoi/mise/profile/update backend;
+the retained command names fail closed instead of translating to invented
+WorkstationKit operations.
 
 Keep bridges until all identified consumers and user-level skill catalogs
 have completed a verified cutover. Removing bridges requires a separate

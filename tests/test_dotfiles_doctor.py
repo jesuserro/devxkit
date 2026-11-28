@@ -116,7 +116,8 @@ def test_invalid_dotfiles_root_is_fail(monkeypatch, tmp_path: Path) -> None:
     result = _invoke_doctor(root, tmp_path / "home")
 
     assert result.exit_code == 1
-    assert "FAIL  Dotfiles root is invalid:" in result.stdout
+    assert "FAIL  WorkstationKit compatibility backend is unavailable:" in result.stdout
+    assert "WORKSTATIONKIT_ROOT" in result.stdout
     assert "Traceback" not in result.stdout
 
 

@@ -13,20 +13,22 @@ operations while retaining workstation installation and configuration.
 | `scripts/gnx-mcp-status.sh` | `devxkit gitnexus mcp-status` | Legacy parity (launcher identity, no raw argv) |
 | `scripts/gnx-mcp-dedupe.sh` | `devxkit gitnexus mcp-dedupe` | Legacy parity: never suggests termination |
 | `scripts/gnx-refresh-pending.sh` | `devxkit gitnexus refresh-pending` | stricter: per-index gate instead of any live MCP; stale-lock sidecars refused |
-| `scripts/gnx-refresh-if-stale.sh` (Dotfiles main only) | `devxkit gitnexus refresh --repo dotfiles` with `branch = "main"`, `upstream = "refs/remotes/origin/main"` | parity: linked-worktree, branch, clean, local-upstream, `repoPath`, native runner drift (`RUNNER_DRIFT`), preflight, sidecar refusal, staged `--force` rebuild, 180 s bound, exact post-verification. **Difference:** a missing index is `NO_INDEX` (never initialized); Dotfiles rebuilds it |
+| `scripts/gnx-refresh-if-stale.sh` (historical Dotfiles main only) | `devxkit gitnexus refresh --repo workstationkit` with `branch = "main"`, `upstream = "refs/remotes/origin/main"` | parity: linked-worktree, branch, clean, local-upstream, `repoPath`, native runner drift (`RUNNER_DRIFT`), preflight, sidecar refusal, staged `--force` rebuild, 180 s bound, exact post-verification. **Difference:** a missing index is `NO_INDEX` (never initialized); the historical wrapper rebuilt it |
 | `scripts/lib/gitnexus_runtime.sh` per-index inspection | packaged `assets/gitnexus/lib/gitnexus_runtime.sh` + `gnx-index-preflight.sh` | same evidence model and test seams (`GNX_PROC_ROOT`, `GNX_LSOF_BIN`) |
 | — | `devxkit gitnexus status --all \| --repo` | new, read-only |
 
 Unchanged DevXKit interfaces: `devxkit gitnexus status` (no scope) text and JSON
-schema v1, `devxkit gitnexus analyze`, the `DEVXKIT_DOTFILES_ROOT` override for
-GitNexus helpers, and every other command group.
+schema v1, `devxkit gitnexus analyze`, the explicit
+`DEVXKIT_DOTFILES_ROOT` / `DEVX_DOTFILES_ROOT` override for legacy GitNexus
+helpers, and every other command group. `WORKSTATIONKIT_ROOT` does not redirect
+packaged GitNexus helpers through WorkstationKit.
 
 Behavior change in DevXKit itself: packaged `mcp-status`, `mcp-dedupe` and
 `refresh-pending` now run in the caller's repository. Previously they ran in
 the installed asset directory, so `refresh-pending` failed outside a Dotfiles
 override. The override keeps its old working directory.
 
-## Consumer delegation (Dotfiles, after publication)
+## Consumer delegation (WorkstationKit, after publication)
 
 ```sh
 # nix/modules/workstation.nix wrappers
@@ -35,7 +37,7 @@ exec devxkit agent tail "$@"
 ```
 
 Optional: materialize `~/.config/devxkit/repos.toml` from Home Manager to use
-`devxkit gitnexus status --all`. Dotfiles keeps the `gitnexus` installation,
+`devxkit gitnexus status --all`. WorkstationKit keeps the `gitnexus` installation,
 Node runtime, post-commit hook, `make gitnexus-status` workstation
 diagnostics, `agents_status.py` and `agent_runtime_health.py`.
 

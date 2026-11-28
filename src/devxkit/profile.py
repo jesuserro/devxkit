@@ -5,7 +5,10 @@ import typer
 from .paths import DotfilesRootError, resolve_profile_script
 from .shell import run_command
 
-app = typer.Typer(help="Inspect the active home/office profile.", no_args_is_help=True)
+app = typer.Typer(
+    help="Retained profile compatibility commands (not WorkstationKit activation).",
+    no_args_is_help=True,
+)
 
 
 def _run_profile_script(name: str) -> None:
@@ -22,11 +25,11 @@ def _run_profile_script(name: str) -> None:
 
 @app.command()
 def current() -> None:
-    """Print the current profile and its resolution source."""
+    """Run the retired profile-current compatibility script when explicitly available."""
     _run_profile_script("profile-current.sh")
 
 
 @app.command()
 def doctor() -> None:
-    """Run the canonical read-only profile diagnostic."""
+    """Run the retired read-only profile diagnostic when explicitly available."""
     _run_profile_script("profile-doctor.sh")

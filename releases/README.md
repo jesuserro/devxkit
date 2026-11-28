@@ -9,3 +9,6 @@ numbers do not imply public tags, packages, CI runs or releases in this
 repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
+
+[DevXKit v1.0.1](v1.0.1.md) is the current patch candidate in the source tree.
+Its note does not claim publication, CI, or consumer activation.

@@ -288,7 +288,7 @@ CLI_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "probe": "mise",
         "availability": "discovered",
         "legacy": True,
-        "use_when": ("repo-pinned CLI tools declared in mise.toml (legacy/Dotfiles-only)",),
+        "use_when": ("repo-pinned CLI tools in an explicit legacy compatibility checkout",),
         "not_for": ("uv, Ruff, ty, pytest, Node, or npm ownership",),
     },
     {
@@ -297,7 +297,7 @@ CLI_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "probe": "chezmoi",
         "availability": "discovered",
         "legacy": True,
-        "use_when": ("dotfile materialization and drift inspection (retired in Dotfiles)",),
+        "use_when": ("legacy dotfile inspection (retired in WorkstationKit)",),
         "not_for": ("unapproved apply operations",),
     },
 )

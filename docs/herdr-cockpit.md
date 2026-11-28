@@ -30,7 +30,7 @@ repair bridges in absent or unrelated DevXKit workspaces. Herdr continues to own
 its official generated integration hooks. Use `devxkit agent dispatch bridge-health`
 only for explicit historical diagnostics.
 
-### Bootstrap or adopt from Dotfiles
+### Bootstrap or adopt from WorkstationKit
 
 Once the public v0.9.15 tag is published, install standalone DevXKit, then
 reconcile the link:
@@ -41,8 +41,8 @@ devxkit herdr cockpit link
 devxkit herdr cockpit status
 ```
 
-Dotfiles may invoke those DevXKit commands during workstation materialization. It
-must not supply a Dotfiles plugin path. After every managed workstation reports
+WorkstationKit may invoke those DevXKit commands during workstation materialization. It
+must not supply a WorkstationKit plugin path. After every managed workstation reports
 the DevXKit-owned source, the temporary
 `herdr/plugins/jesuserro-cockpit/` compatibility copy can be removed after consumer tests pass. Rerun `devxkit herdr cockpit link` after a DevXKit upgrade
 if the installed package path changes.

@@ -17,7 +17,7 @@ from devxkit.gitnexus.freshness import (
     freshness_for_inventory,
 )
 from devxkit.output import render_json
-from devxkit.paths import maybe_dotfiles_root
+from devxkit.paths import maybe_workstationkit_root
 from devxkit.project import configured_context_output_dir
 from devxkit.skills.discovery import build_skills_index
 from devxkit.tools.status import ToolchainStatusReport, build_toolchain_status
@@ -121,7 +121,8 @@ LIFECYCLE_ENTRIES: tuple[LifecycleEntry, ...] = (
 class InventoryDeps:
     load_config: Callable[[Path], AgentConfig] = load_agent_config
     find_project_toml: Callable[[Path], Path | None] | None = None
-    resolve_dotfiles: Callable[[], Path | None] = maybe_dotfiles_root
+    # Public payloads retain the ``dotfiles_root`` key for schema v1 compatibility.
+    resolve_dotfiles: Callable[[], Path | None] = maybe_workstationkit_root
     build_tools: Callable[[Path, Path | None], ToolchainStatusReport] = build_toolchain_status
     build_skills: Callable[[Path], Any] = build_skills_index
     inspect_packages: Callable[[Path], Any] = inspect_package_scripts

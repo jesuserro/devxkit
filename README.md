@@ -39,8 +39,9 @@ uv run --locked devxkit --version
 ```
 
 Once a release is published, consumers can install the repository tag with
-`uv tool install "git+https://github.com/jesuserro/devxkit.git@vX.Y.Z"`. DevXKit no
-longer requires a `~/dotfiles` checkout for installation, `--version`, agent
+`uv tool install "git+https://github.com/jesuserro/devxkit.git@vX.Y.Z"`. DevXKit
+does not require a WorkstationKit or legacy `~/dotfiles` checkout for
+installation, `--version`, agent
 capabilities, core skills, project adoption, context, release, Playwright,
 Serena, or GitNexus behavior.
 
@@ -94,10 +95,10 @@ upgrade updates unmodified managed skills and removes retired managed skills;
 unmanaged collisions or local edits are reported as conflicts and are never
 overwritten. `--json` provides the same diagnostics for automation.
 
-The source is always the installed DevXKit package. Dotfiles or another workstation
+The source is always the installed DevXKit package. WorkstationKit or another workstation
 manager may invoke `devxkit skills export` during materialization instead of
 carrying a compatibility copy; consumers do not need a runtime path into a
-Dotfiles checkout.
+workstation configuration checkout.
 
 The packaged `devxkit-agent-flow` skill covers Director → selected CLI worker →
 managed worktree, read-only preflight, concurrent Git writers, test evidence and
@@ -157,7 +158,7 @@ devxkit herdr cockpit link
 DevXKit source. Repeating it is a no-op when that source is already enabled; a
 disabled, stale, or wrong-source registration is relinked and verified. See
 [`docs/herdr-cockpit.md`](docs/herdr-cockpit.md) for diagnostics and the
-Dotfiles adoption sequence.
+WorkstationKit adoption sequence.
 
 Optional Make aliases are available in
 [`mk/devxkit-project.mk`](mk/devxkit-project.mk) and
@@ -178,22 +179,27 @@ DevXKit owns reusable product behavior and assets:
 - GitNexus helper runtime used by `devxkit gitnexus`;
 - deterministic test fixtures, including WinGet console parser fixtures.
 
-Dotfiles owns workstation and user configuration:
+WorkstationKit owns workstation and user configuration:
 
 - the Nix flake, Home Manager modules and sops-nix secret publication
-  (Chezmoi and global mise are retired in Dotfiles);
+  (Chezmoi and global mise are retired there);
 - shell profiles, user-level Codex/Cursor/OpenCode configuration, MCP client
   registrations, and secret locations;
 - machine package bootstrap and Windows/WSL workstation setup;
 - any legacy `~/.codex/dil.config.toml` overlay, only if retained by the user.
   It is not required for the current workflow.
 
-The `devxkit dotfiles ...` and `devxkit profile ...` command groups are compatibility
-integrations for an explicitly configured dotfiles checkout. They are not a
-prerequisite for the standalone product. Set `DEVXKIT_DOTFILES_ROOT` or
-`DOTFILES_ROOT` when using those integrations; otherwise the conventional
-`~/dotfiles` path is checked and a clear error is returned if absent. No secret
-contents are read by standalone commands.
+The `devxkit dotfiles ...` and `devxkit profile ...` command groups retain their
+public names as legacy compatibility interfaces. Root discovery uses
+`WORKSTATIONKIT_ROOT`, then the `DEVXKIT_DOTFILES_ROOT` / `DEVX_DOTFILES_ROOT`
+product bridge and applicable `DOTFILES_ROOT`, `DOTFILES_DIR`, or
+`DOTFILES_SOURCE` inputs, then `~/workstationkit`; it never silently falls back
+to `~/dotfiles`. WorkstationKit is Nix/Home Manager based and does not contain
+the retired `scripts/profile-current.sh`, `bin/dotfiles-update`, Chezmoi, mise,
+or old Make backends. Those operations therefore fail closed with migration
+guidance unless an explicit legacy checkout supplies the documented backend.
+No secret contents are read by standalone commands. See the
+[reconciliation audit](docs/workstationkit-reconciliation.md).
 
 See [ownership details](docs/ownership.md) and the
 [migration guide](docs/devxkit-migration.md).
@@ -227,8 +233,9 @@ Most commands inspect or render. Bounded mutators require explicit flags:
   clean indexes from the explicit inventory; `--dry-run` reports decisions.
 - `devxkit agent ops pr-create` and `delivery-publish` use GitHub only when invoked
   without dry-run/local-only guards.
-- dotfiles compatibility mutators retain their existing explicit confirmation
-  requirements and operate only on the configured external checkout.
+- legacy dotfiles compatibility mutators retain their explicit confirmation
+  requirements, validate the WorkstationKit canonical remote where applicable,
+  and refuse the current WorkstationKit layout before invoking retired backends.
 
 ## Development and validation
 
@@ -244,7 +251,7 @@ uv run --locked pytest
 ```
 
 Normal unit tests require no PostgreSQL, Docker, Herdr, GitNexus, Playwright,
-GitHub access, or dotfiles checkout. PostgreSQL integration tests skip unless
+GitHub access, or workstation configuration checkout. PostgreSQL integration tests skip unless
 `DEVXKIT_TEST_DATABASE_URL` is set. Playwright E2E tests skip unless
 `DEVXKIT_PLAYWRIGHT_E2E=1` is set.
 

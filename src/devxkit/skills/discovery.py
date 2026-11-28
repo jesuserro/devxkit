@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import os
 from collections import defaultdict
 from pathlib import Path
 
 from ..assets import skills_root
-from ..compat import canonical_skill_id, product_env
+from ..compat import canonical_skill_id
 from ..context.config import discover_project_root
-from ..paths import DotfilesRootError, resolve_dotfiles_root
+from ..paths import maybe_dotfiles_root
 from .config import load_skills_config
 from .models import (
     SOURCE_PRIORITY,
@@ -129,15 +128,9 @@ def display_path(path: Path, *, project_root: Path, dotfiles_root: Path | None) 
 
 
 def _safe_dotfiles_root() -> Path | None:
-    if not (
-        product_env(os.environ, "DEVXKIT_DOTFILES_ROOT").strip()
-        or os.environ.get("DOTFILES_ROOT", "").strip()
-    ):
-        return None
-    try:
-        return resolve_dotfiles_root()
-    except DotfilesRootError:
-        return None
+    # A legacy skills tree is considered only when the retained backend validates.
+    # WorkstationKit does not become a skill delegator; packaged assets remain the default.
+    return maybe_dotfiles_root()
 
 
 def _build_paths_info(project_root: Path, dotfiles_root: Path | None) -> SkillsPathsInfo:
