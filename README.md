@@ -125,8 +125,9 @@ bytes without changing the workstation catalog.
   and actionable diagnostics.
 - `devxkit knowledge sources` — deterministic scoped discovery of docs, skills
   and context sources, with provenance and staleness (no implicit indexing).
-- `devxkit delivery status` — exact-HEAD validation/CI/release readiness;
-  network contact is opt-in via `--ci`.
+- `devxkit delivery status` — exact-HEAD validation/CI/release readiness with
+  explicit `ready` / `not_ready` / `unknown`; static config never implies
+  executed local tests; network contact is opt-in via `--ci`.
 
 ## Portable verification contracts
 

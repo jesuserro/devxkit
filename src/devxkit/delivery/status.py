@@ -2,7 +2,8 @@
 
 Network contact is opt-in via the ``ci`` flag. The report never invents a
 PASS: missing validation commands, release notes, or a non-main/dirty HEAD are
-reported as blockers.
+reported as blockers. Static validation config alone is never treated as
+executed local tests; unverified evidence yields ``unknown``, not ``ready``.
 """
 
 from __future__ import annotations
@@ -75,6 +76,7 @@ class DeliveryStatusReport:
     readiness: Readiness
     blockers: tuple[str, ...] = field(default_factory=tuple)
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    unverified: tuple[str, ...] = field(default_factory=tuple)
 
 
 def _current_version_from_pyproject(root: Path) -> str | None:
@@ -186,13 +188,25 @@ def _build_ci_section(
     version: str | None,
 ) -> dict[str, Any] | None:
     if version is None:
-        return None
+        return {
+            "queried": True,
+            "status": "unknown",
+            "error": "version unavailable; cannot build release plan",
+            "can_create": False,
+        }
     try:
         plan = build_release_plan(root, version)
     except ReleaseError as error:
-        return {"queried": True, "error": str(error), "can_create": False}
+        return {
+            "queried": True,
+            "status": "error",
+            "error": str(error),
+            "can_create": False,
+        }
+    status = "ok" if plan.can_create else "blocked"
     return {
         "queried": True,
+        "status": status,
         "version": plan.version.value,
         "tag": plan.version.tag,
         "state": plan.state.value,
@@ -211,7 +225,8 @@ def build_delivery_status_report(
     """Build a read-only delivery readiness report without mutating anything.
 
     Network contact (GitHub release/CI inspection) happens only when
-    ``query_ci`` is True.
+    ``query_ci`` is True. Static validation assessment never implies that local
+    tests were executed.
     """
     root = git_root(cwd)
     head = _git_head(root)
@@ -228,6 +243,7 @@ def build_delivery_status_report(
 
     blockers: list[str] = []
     warnings: list[str] = []
+    unverified: list[str] = []
 
     if validation.count == 0:
         blockers.append("no validation commands configured")
@@ -236,27 +252,44 @@ def build_delivery_status_report(
     elif validation.static_status == "WARN":
         warnings.append(f"validation commands: {validation.static_detail}")
 
+    # Static config assessment is never proof that the gate was run.
+    if validation.count > 0:
+        warnings.append("validation assessment is static-only; local tests were not executed")
+
     blockers.extend(release.blockers)
+
+    if release.main_synchronized is None:
+        unverified.append("origin/main not available to verify HEAD synchronization")
 
     ci: dict[str, Any] | None = None
     if query_ci:
         ci = _build_ci_section(root, release.version)
-        if ci and not ci.get("can_create"):
+        ci_status = ci.get("status") if ci else None
+        if ci is None:
+            unverified.append("CI query returned no evidence")
+        elif ci_status == "error":
+            unverified.append(f"CI query error: {ci.get('error')}")
+        elif ci_status == "unknown":
+            unverified.append(f"CI evidence unknown: {ci.get('error')}")
+        elif ci_status == "blocked":
             for item in ci.get("blockers") or []:
                 if item not in blockers:
                     blockers.append(item)
             for item in ci.get("warnings") or []:
                 if item not in warnings:
                     warnings.append(item)
+        else:
+            for item in ci.get("warnings") or []:
+                if item not in warnings:
+                    warnings.append(item)
+    else:
+        unverified.append("CI/GitHub release state not queried (pass --ci)")
 
     readiness: Readiness
-    if (
-        blockers
-        or dirty
-        or branch != "main"
-        or (query_ci and (ci is None or not ci.get("can_create")))
-    ):
+    if blockers or dirty or branch != "main":
         readiness = "not_ready"
+    elif unverified:
+        readiness = "unknown"
     else:
         readiness = "ready"
 
@@ -271,6 +304,7 @@ def build_delivery_status_report(
         readiness=readiness,
         blockers=tuple(blockers),
         warnings=tuple(warnings),
+        unverified=tuple(unverified),
     )
 
 
@@ -285,11 +319,13 @@ def build_delivery_status_json(report: DeliveryStatusReport) -> dict[str, Any]:
         "readiness": report.readiness,
         "blockers": list(report.blockers),
         "warnings": list(report.warnings),
+        "unverified": list(report.unverified),
         "validation": {
             "command_count": report.validation.count,
             "commands": list(report.validation.commands),
             "static_status": report.validation.static_status,
             "static_detail": report.validation.static_detail,
+            "executed": False,
         },
         "release": {
             "version": report.release.version,
@@ -315,6 +351,7 @@ def render_delivery_status(report: DeliveryStatusReport) -> str:
         "Validation",
         f"  commands: {report.validation.count}",
         f"  static status: {report.validation.static_status} ({report.validation.static_detail})",
+        "  executed: no (static assessment only)",
         "",
         "Release",
         f"  version: {report.release.version or 'unknown'}",
@@ -323,7 +360,9 @@ def render_delivery_status(report: DeliveryStatusReport) -> str:
         f"  branch ok: {'yes' if report.release.branch_ok else 'no'}",
         f"  clean: {'yes' if report.release.clean else 'no'}",
     ]
-    if report.release.main_synchronized is not None:
+    if report.release.main_synchronized is None:
+        lines.append("  origin/main synchronized: unknown (ref absent)")
+    else:
         lines.append(
             f"  origin/main synchronized: {'yes' if report.release.main_synchronized else 'no'}"
         )
@@ -331,6 +370,7 @@ def render_delivery_status(report: DeliveryStatusReport) -> str:
         lines.append("")
         lines.append("CI / GitHub release")
         lines.append(f"  queried: {report.ci.get('queried')}")
+        lines.append(f"  status: {report.ci.get('status', 'unknown')}")
         if "error" in report.ci:
             lines.append(f"  error: {report.ci['error']}")
         else:
@@ -341,6 +381,11 @@ def render_delivery_status(report: DeliveryStatusReport) -> str:
         lines.append("Blockers:")
         for blocker in report.blockers:
             lines.append(f"  - {blocker}")
+    if report.unverified:
+        lines.append("")
+        lines.append("Unverified:")
+        for item in report.unverified:
+            lines.append(f"  - {item}")
     if report.warnings:
         lines.append("")
         lines.append("Warnings:")

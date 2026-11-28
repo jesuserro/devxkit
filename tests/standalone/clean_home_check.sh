@@ -133,7 +133,8 @@ git -C "$W/delivery-consumer" -c user.name=t -c user.email=test@example.invalid 
 git -C "$W/delivery-consumer" -c user.name=t -c user.email=test@example.invalid commit -q -m init
 git -C "$W/delivery-consumer" update-ref refs/remotes/origin/main HEAD
 check "delivery status in standalone repo" 0 bash -c 'cd "$0" && devxkit delivery status --json' "$W/delivery-consumer"
-expect '"readiness": "ready"'
+expect '"readiness": "unknown"'
+expect '"executed": false'
 
 # --- simulated GitNexus (native status + analyze writing repoPath) ----------
 cat >"$W/bin/gitnexus" <<'GNX'

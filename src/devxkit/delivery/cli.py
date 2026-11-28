@@ -31,16 +31,17 @@ def status_command(
     """Report exact-HEAD delivery readiness without mutating anything.
 
     By default the report uses only local Git and file evidence. Pass ``--ci``
-    to also inspect remote GitHub release state. A non-ready result is never
-    reported as PASS.
+    to also inspect remote GitHub release state. ``not_ready`` exits 1;
+    ``unknown`` (unverified evidence) and ``ready`` exit 0. Static validation
+    assessment never implies local tests were executed.
     """
     report = build_delivery_status_report(Path.cwd(), query_ci=ci)
     if as_json:
         echo_json(build_delivery_status_json(report), sort_keys=True)
-        if report.readiness != "ready":
+        if report.readiness == "not_ready":
             raise typer.Exit(code=1)
         return
 
     typer.echo(render_delivery_status(report), nl=False)
-    if report.readiness != "ready":
+    if report.readiness == "not_ready":
         raise typer.Exit(code=1)
