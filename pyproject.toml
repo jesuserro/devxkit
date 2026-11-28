@@ -1,6 +1,6 @@
 [project]
 name = "devxkit"
-version = "0.9.15"
+version = "0.9.16"
 description = "Governed project operations CLI"
 authors = [{name = "Jesús Erro"}]
 maintainers = [{name = "Jesús Erro"}]

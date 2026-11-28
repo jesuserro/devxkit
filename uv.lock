@@ -31,7 +31,7 @@ wheels = [
 
 [[package]]
 name = "devxkit"
-version = "0.9.15"
+version = "0.9.16"
 source = { editable = "." }
 dependencies = [
     { name = "psycopg", extra = ["binary"] },
