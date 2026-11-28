@@ -32,7 +32,7 @@ uv export --locked --no-dev --no-emit-project --no-hashes \
 uv venv --python .venv/bin/python .agent-runs/wheel-smoke/venv
 uv pip install --python .agent-runs/wheel-smoke/venv/bin/python \
   --constraint .agent-runs/wheel-smoke/constraints.txt \
-  .agent-runs/wheel-smoke/dist/devxkit-0.9.15-py3-none-any.whl
+  .agent-runs/wheel-smoke/dist/devxkit-0.9.19-py3-none-any.whl
 env -i bash tests/standalone/clean_home_check.sh .agent-runs/wheel-smoke
 ```
 
