@@ -12,6 +12,7 @@ from .db.cli import app as db_app
 from .dotfiles.cli import app as dotfiles_app
 from .gitnexus.cli import app as gitnexus_app
 from .herdr.cli import app as herdr_app
+from .knowledge.cli import app as knowledge_app
 from .playwright.cli import app as playwright_app
 from .profile import app as profile_app
 from .project import app as project_app
@@ -28,6 +29,7 @@ app.add_typer(db_app, name="db")
 app.add_typer(dotfiles_app, name="dotfiles")
 app.add_typer(gitnexus_app, name="gitnexus")
 app.add_typer(herdr_app, name="herdr")
+app.add_typer(knowledge_app, name="knowledge")
 app.add_typer(playwright_app, name="playwright")
 app.add_typer(profile_app, name="profile")
 app.add_typer(project_app, name="project")
