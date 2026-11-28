@@ -78,7 +78,8 @@ Run these native commands for ordinary work. The prepared-slice interface
 - `docs/project-adoption.md` — `.project.toml` and adoption diagnostics.
 - `docs/agent-observability.md` — `devxkit agent status` / `tail` contracts.
 - `docs/gitnexus-operations.md` — explicit inventory and refresh semantics.
-- `docs/ownership.md` — DevXKit vs Dotfiles ownership.
+- `docs/ownership.md` — DevXKit vs WorkstationKit ownership.
+- `docs/workstationkit-reconciliation.md` — active, compatibility, generic, and historical references.
 - `docs/cutover-manifest.md` — compatibility/cutover notes.
 - `docs/cross-verification.md` — read-only cross-verification checklist.
 - `docs/validation.md` — canonical local gate and clean-HOME wheel smoke.
@@ -91,7 +92,7 @@ Run these native commands for ordinary work. The prepared-slice interface
   not prerequisites for standalone DevXKit. `tools status` is project-first;
   mise-only tooling is optional and legacy.
 - Chezmoi, global mise, and the old `scripts/profile-current.sh` Dotfiles path
-  are retired; current Dotfiles uses Nix/Home Manager/sops-nix.
+  are retired; current WorkstationKit uses Nix/Home Manager/sops-nix.
 - The catalog marks legacy commands and capabilities clearly; absence of a
   legacy tool is not a failure.
 

@@ -1,6 +1,6 @@
 # GitNexus cross-project operations
 
-DevXKit owns portable GitNexus operations. Dotfiles (Nix/Home Manager) installs
+DevXKit owns portable GitNexus operations. WorkstationKit (Nix/Home Manager) installs
 the `gitnexus` binary and Node runtime; DevXKit never installs, authenticates,
 starts a watcher, terminates a process or removes a lock.
 
@@ -21,8 +21,8 @@ name = "devxkit"            # [A-Za-z0-9][A-Za-z0-9_.-]{0,63}, unique
 path = "~/src/devxkit"      # "~" expanded; relative to this file otherwise; unique
 
 [[repos]]
-name = "dotfiles"
-path = "~/dotfiles"
+name = "workstationkit"
+path = "~/workstationkit"
 branch = "main"          # optional: refresh refuses another current branch
 upstream = "origin/main" # optional: refresh requires HEAD == this LOCAL ref
 ```
@@ -30,7 +30,7 @@ upstream = "origin/main" # optional: refresh requires HEAD == this LOCAL ref
 `upstream` is resolved locally with `git rev-parse --verify <ref>^{commit}`;
 DevXKit never fetches. Use the full `refs/remotes/origin/main` form to avoid
 DWIM resolution; an ambiguous ref is refused. `branch` plus `upstream`
-reproduces the Dotfiles canonical "main synchronized with fetched
+reproduces the WorkstationKit canonical "main synchronized with fetched
 origin/main" guard without duplicating it: the human fetches, DevXKit verifies.
 
 Unknown keys are rejected so typos never widen scope. `--all` uses declared
@@ -41,7 +41,7 @@ order; repeated `--repo NAME` uses request order (duplicates collapse).
 ```bash
 devxkit gitnexus status                    # current repository (unchanged)
 devxkit gitnexus status --all [--json]
-devxkit gitnexus status --repo devxkit --repo dotfiles
+devxkit gitnexus status --repo devxkit --repo workstationkit
 ```
 
 Each entry combines the existing freshness classification (`CURRENT`,
@@ -100,10 +100,10 @@ and each probe runs only when it can change the outcome:
 Exit codes: `0` all fresh/refreshed, `1` any refresh failure, `2`
 usage/inventory, `3` any refusal or blocked index.
 
-**Missing index policy:** refresh never initializes an index. Dotfiles
-`gnx-refresh-if-stale.sh` does rebuild a missing index; delegating it to
-DevXKit therefore needs a one-time explicit `devxkit gitnexus analyze` (or a future
-documented opt-in, not implemented).
+**Missing index policy:** refresh never initializes an index. Historical
+Dotfiles `gnx-refresh-if-stale.sh` behavior rebuilt a missing index; DevXKit
+requires a separate, explicit `devxkit gitnexus analyze` in the selected
+repository (or a future documented opt-in, not implemented).
 
 ### Timeout and process safety
 

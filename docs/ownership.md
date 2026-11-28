@@ -4,20 +4,26 @@ DevXKit owns portable product code, packaged policy/catalog assets, project
 templates, deterministic fixtures, and integrations whose behavior travels
 with the CLI, including cross-project operations (GitNexus status/refresh
 across an explicit repository inventory, per-index concurrency evidence, and
-read-only agent runtime observability). Dotfiles owns a person's machine
+read-only agent runtime observability). WorkstationKit owns a person's machine
 state: the Nix flake and Home Manager modules, shell profiles, editor and
 agent client configuration, MCP registration, sops-nix secret publication,
 package installation, authentication and host bootstrap. Chezmoi, global mise
-and the DevXKit/DIL bootstrap are retired Dotfiles owners (Dotfiles
+and the DevXKit/DIL bootstrap are retired workstation owners (WorkstationKit
 `docs/TOOL_OWNERSHIP.md`); they are absence invariants there, not a current
 materialization path.
 
-The boundary is intentionally asymmetric. DevXKit may inspect or invoke a
-dotfiles checkout only through the explicit `devxkit dotfiles` and `devxkit profile`
-compatibility groups. Core commands do not discover assets from `~/dotfiles`.
-Those compatibility groups accept `DEVXKIT_DOTFILES_ROOT` or `DOTFILES_ROOT` and
-otherwise check `~/dotfiles`; absence is a local readiness error, not an
-installation failure.
+The boundary is intentionally asymmetric. DevXKit may discover the
+WorkstationKit root for diagnostics, but does not source product assets or run
+activation from it. Resolution is `WORKSTATIONKIT_ROOT`, then the
+`DEVXKIT_DOTFILES_ROOT` / `DEVX_DOTFILES_ROOT` bridge, then applicable generic
+`DOTFILES_ROOT`, `DOTFILES_DIR`, or `DOTFILES_SOURCE`, then
+`~/workstationkit`. There is no implicit `~/dotfiles` fallback.
+
+The public `devxkit dotfiles` and `devxkit profile` names remain compatibility
+groups. Their old scripts and Make targets are a separate backend validation:
+the current WorkstationKit checkout intentionally fails that validation with
+Nix/Home Manager guidance before any retired mutation flow runs. An explicit
+legacy override preserves old behavior only when the required backend exists.
 
 ## Configuration ownership
 
@@ -41,7 +47,7 @@ user catalog only when explicitly invoked, while `devxkit skills export PATH`
 supports configuration-manager materialization. The generated manifest scopes
 updates and retirement cleanup to DevXKit-managed skills; unrelated and locally
 modified entries are left untouched and diagnosed. These commands never read a
-Dotfiles skill copy or install editor, shell, credential, or other personal
+workstation skill copy or install editor, shell, credential, or other personal
 configuration.
 
 In the DevXKit repository itself, `.serena/project.yml` is versioned as the
@@ -54,7 +60,7 @@ Operations that act on more than one repository or observe agent processes
 are product behavior and move to DevXKit: `devxkit gitnexus status --all`,
 `devxkit gitnexus refresh --all | --repo NAME`, per-index busy evidence, and
 `devxkit agent status` / `devxkit agent tail`. They never install, authenticate,
-activate a profile, terminate a process or start a daemon. Dotfiles keeps
+activate a profile, terminate a process or start a daemon. WorkstationKit keeps
 the installation of the `gitnexus` binary, Node runtime, Home Manager
 wrappers and any `~/.config/devxkit/repos.toml` it chooses to materialize.
 
@@ -62,4 +68,5 @@ The legacy `devxkit dotfiles` group still contains Chezmoi and mise paths
 (`doctor` source alignment, `apply-scripts`, `windows-powershell`,
 `mise-install`). They target the retired Dotfiles layout and are kept only
 for CLI compatibility; redesign or removal stays deferred and requires a
-separate decision. See the [compatibility guide](cutover-manifest.md).
+separate decision. See the [compatibility guide](cutover-manifest.md) and
+[reconciliation audit](workstationkit-reconciliation.md).

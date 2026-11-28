@@ -4,7 +4,7 @@
 TCP bridge. The existing `playwright-docker` executable owns the container,
 project/download mounts, image selection and command execution. DevXKit discovers
 it from PATH (with a `~/.local/bin` fallback); it does not install the wrapper,
-Docker or browsers, or require a Dotfiles checkout in a consumer project.
+Docker or browsers, or require a WorkstationKit checkout in a consumer project.
 
 From any project directory with a local HTTP service:
 

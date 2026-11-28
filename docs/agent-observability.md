@@ -5,15 +5,15 @@ has this session said?" without a model, daemon, signal, prompt or spawned
 process. They are a stdlib port of Dotfiles v1.0.73
 `scripts/agent_observability.py` (blob `b2d6d0919d`) into
 `src/devxkit/agent/observability.py`; arguments, output and exit codes are
-unchanged so Dotfiles can delegate:
+unchanged so WorkstationKit can delegate:
 
 ```sh
-# future Dotfiles wrappers, only after a published DevXKit release is pinned
+# WorkstationKit wrappers, only after a published DevXKit release is pinned
 exec devxkit agent status "$@"
 exec devxkit agent tail "$@"
 ```
 
-`devxkit agent inventory` (harness offerings) and Dotfiles `make agents-status`
+`devxkit agent inventory` (harness offerings) and WorkstationKit `make agents-status`
 (CLI version/owner inventory, installation scope) are separate.
 
 ## Safety and portability contracts
@@ -33,7 +33,7 @@ exec devxkit agent tail "$@"
   `status` reports `process_inspection: "unavailable"` and exits `3` instead
   of claiming "No agent processes found". Session sources honor `CODEX_HOME`,
   `CLAUDE_CONFIG_DIR`, `XDG_DATA_HOME` and explicit `--*-home` flags; no
-  host path, Dotfiles checkout or Nix wrapper is needed (`.claude-wrapped`
+  host path, WorkstationKit checkout or Nix wrapper is needed (`.claude-wrapped`
   and `.opencode-wrapped` are merely recognized executable names).
 
 ## `devxkit agent status [--json]`
@@ -215,6 +215,6 @@ faked.
   `python -m devxkit.main agent …`. Public fixtures use synthetic session ids
   and paths only — never real local transcripts.
 - Not proven: following a real live Codex process holding its rollout open,
-  other agents' log formats, and consumer delegation (a Dotfiles change after
+  other agents' log formats, and consumer delegation (a WorkstationKit change after
   a published DevXKit release). Live OpenCode verification is optional and
   read-only; do not commit real session ids, paths or transcript text.
