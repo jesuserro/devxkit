@@ -933,11 +933,30 @@ OPENCODE_WATCH_MAX = 60.0
 class OpenCodeTailResult:
     """Structured OpenCode historical read (no private payloads)."""
 
-    status: str  # ok | empty_text | missing_session | unsupported_schema | ambiguous
+    status: str  # ok | empty_text | missing_session | unsupported_schema | ambiguous | db_error
     session_id: str | None = None
     schema: str | None = None  # v2 | legacy
     lines: tuple[str, ...] = ()
     activity: tuple[tuple[str, int], ...] = ()  # (tool_name, count)
+
+
+def _opencode_line_delta(previous: list[str], current: list[str]) -> list[str]:
+    """Emit new lines via bounded suffix/prefix overlap against the prior snapshot.
+
+    Identical repeated lines are preserved when they extend the previous window.
+    No overlap falls back to emitting the full current snapshot (explicit replace).
+    """
+    if not current:
+        return []
+    if not previous:
+        return list(current)
+    if previous == current:
+        return []
+    max_k = min(len(previous), len(current))
+    for k in range(max_k, 0, -1):
+        if previous[-k:] == current[:k]:
+            return list(current[k:])
+    return list(current)
 
 
 def opencode_db_path(db: str | None) -> str:
@@ -1186,22 +1205,31 @@ def opencode_query(
     Prefers native ``session_v2`` / ``session_message`` / ``session_part`` when
     present; preserves the legacy ``session`` / ``message`` / ``part`` reader.
     Distinguishes unsupported schema, missing session, ambiguous latest, empty
-    visible text, and successful text reads. Activity reports tool names/counts
-    only — never arguments, results, or reasoning.
+    visible text, DB/shape read errors, and successful text reads. Activity
+    reports tool names/counts only — never arguments, results, or reasoning.
     """
     import sqlite3
     from urllib.parse import quote
 
-    st = os.lstat(db)
+    try:
+        st = os.lstat(db)
+    except OSError:
+        return OpenCodeTailResult(status="db_error")
     if not statmod.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > OPENCODE_MAX_DB:
         return OpenCodeTailResult(status="missing_session")
-    con = sqlite3.connect(f"file:{quote(os.path.abspath(db))}?mode=ro", uri=True, timeout=1.0)
+    try:
+        con = sqlite3.connect(f"file:{quote(os.path.abspath(db))}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return OpenCodeTailResult(status="db_error")
     try:
         con.execute("PRAGMA query_only=ON")
         deadline = time.monotonic() + OPENCODE_MAX_SECONDS
         con.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10000)
-        tables = _opencode_table_names(con)
-        kind = _opencode_schema_kind(tables)
+        try:
+            tables = _opencode_table_names(con)
+            kind = _opencode_schema_kind(tables)
+        except sqlite3.Error:
+            return OpenCodeTailResult(status="db_error")
         if kind is None:
             return OpenCodeTailResult(status="unsupported_schema")
 
@@ -1209,27 +1237,36 @@ def opencode_query(
         schema: str | None = None
         err: str | None = None
         # Prefer v2 when both shapes exist: current OpenCode Go writes session_v2.
-        if kind in {"v2", "both"}:
-            selected, err = _opencode_select_session(con, "session_v2", cwd, sid)
-            if selected is not None:
-                schema = "v2"
-            elif err == "ambiguous":
-                return OpenCodeTailResult(status="ambiguous")
-        if selected is None and kind in {"legacy", "both"}:
-            selected, err = _opencode_select_session(con, "session", cwd, sid)
-            if selected is not None:
-                schema = "legacy"
-            elif err == "ambiguous":
-                return OpenCodeTailResult(status="ambiguous")
+        try:
+            if kind in {"v2", "both"}:
+                selected, err = _opencode_select_session(con, "session_v2", cwd, sid)
+                if selected is not None:
+                    schema = "v2"
+                elif err == "ambiguous":
+                    return OpenCodeTailResult(status="ambiguous")
+            if selected is None and kind in {"legacy", "both"}:
+                selected, err = _opencode_select_session(con, "session", cwd, sid)
+                if selected is not None:
+                    schema = "legacy"
+                elif err == "ambiguous":
+                    return OpenCodeTailResult(status="ambiguous")
+        except sqlite3.Error:
+            # Tables exist by name but columns/shape are not queryable as expected.
+            return OpenCodeTailResult(status="db_error")
         if selected is None or schema is None:
             return OpenCodeTailResult(status="missing_session")
 
-        if schema == "v2":
-            lines, activity = _opencode_read_v2(
-                con, tables, selected, n, want_activity=want_activity
-            )
-        else:
-            lines, activity = _opencode_read_legacy(con, selected, n, want_activity=want_activity)
+        try:
+            if schema == "v2":
+                lines, activity = _opencode_read_v2(
+                    con, tables, selected, n, want_activity=want_activity
+                )
+            else:
+                lines, activity = _opencode_read_legacy(
+                    con, selected, n, want_activity=want_activity
+                )
+        except sqlite3.Error:
+            return OpenCodeTailResult(status="db_error")
         if not lines:
             return OpenCodeTailResult(
                 status="empty_text",
@@ -1314,20 +1351,29 @@ def cmd_tail_opencode(args: argparse.Namespace) -> int:
             return EXIT_USAGE
     cwd = os.path.realpath(args.cwd or os.getcwd())
     db = opencode_db_path(args.opencode_db)
+    # Pin the first verified session for --latest watch so later polls never
+    # silently switch to a newer session that appears for the same cwd.
+    bound_sid: str | None = args.session
 
     def once() -> OpenCodeTailResult:
-        return opencode_query(db, cwd, args.session, args.lines, want_activity=show_activity)
+        return opencode_query(db, cwd, bound_sid, args.lines, want_activity=show_activity)
 
     try:
         res = once()
     except (OSError, sqlite3.Error):
-        res = OpenCodeTailResult(status="missing_session")
+        res = OpenCodeTailResult(status="db_error")
 
     def handle(res: OpenCodeTailResult) -> int:
         if res.status == "unsupported_schema":
             note(
                 "OpenCode DB schema unsupported: need session_v2+session_message "
                 "(optionally session_part) or legacy session+message+part"
+            )
+            return EXIT_UNRESOLVED
+        if res.status == "db_error":
+            note(
+                "OpenCode DB read failed or supported tables have unexpected shape "
+                "(distinct from no matching session)"
             )
             return EXIT_UNRESOLVED
         if res.status == "ambiguous":
@@ -1353,10 +1399,14 @@ def cmd_tail_opencode(args: argparse.Namespace) -> int:
         "(read-only; silence/process presence does not mean completion)"
     )
     deadline = time.monotonic() + float(args.timeout)
-    seen = list(res.lines) if res.status == "ok" else []
     first = handle(res)
     if first != EXIT_OK:
         return first
+    if res.session_id:
+        bound_sid = res.session_id
+        note(f"watch bound to session {res.session_id[:8]} (exact identity pinned)")
+    seen = list(res.lines)
+    last_activity = res.activity if show_activity else ()
     while time.monotonic() < deadline:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -1367,18 +1417,22 @@ def cmd_tail_opencode(args: argparse.Namespace) -> int:
         except (OSError, sqlite3.Error):
             note("watch poll failed to read DB; stopping without completion claim")
             return EXIT_UNRESOLVED
-        if nxt.status in {"missing_session", "unsupported_schema", "ambiguous"}:
+        if nxt.status in {"missing_session", "unsupported_schema", "ambiguous", "db_error"}:
             return handle(nxt)
-        if nxt.status == "ok":
-            new_lines = [ln for ln in nxt.lines if ln not in seen]
-            if new_lines and not activity_only:
-                _emit(new_lines)
-                seen.extend(new_lines)
-            if show_activity and nxt.activity:
-                note(
-                    "activity (tool names/counts only): " + _opencode_format_activity(nxt.activity)
-                )
-        # empty_text / unchanged: keep polling until timeout
+        if nxt.status not in {"ok", "empty_text"}:
+            return handle(nxt)
+        if bound_sid and nxt.session_id and nxt.session_id != bound_sid:
+            note("watch session identity changed unexpectedly; stopping without completion claim")
+            return EXIT_UNRESOLVED
+        current_lines = list(nxt.lines)
+        new_lines = _opencode_line_delta(seen, current_lines)
+        if new_lines and not activity_only:
+            _emit(new_lines)
+        seen = current_lines
+        if show_activity and nxt.activity != last_activity:
+            note("activity (tool names/counts only): " + _opencode_format_activity(nxt.activity))
+            last_activity = nxt.activity
+        # empty_text / unchanged narrative: keep polling until timeout
     note(
         "watch timeout reached; timeout is not proof of completion "
         "(no task_complete signal in OpenCode historical DB)"

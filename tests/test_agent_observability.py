@@ -1205,7 +1205,237 @@ def test_opencode_watch_timeout_not_completion(fx):
     assert r.returncode == obs.EXIT_TIMEOUT
     assert "silence/process presence does not mean completion" in r.stderr
     assert "timeout is not proof of completion" in r.stderr
+    assert "watch bound to session" in r.stderr
     assert r.stdout.splitlines() == ["visible", "line"]
+
+
+def _opencode_watch_main(db, cwd, *extra, capsys):
+    """In-process watch entry so monkeypatched sleep/clock apply."""
+    code = obs.main(
+        [
+            "opencode",
+            "--opencode-db",
+            str(db),
+            "--cwd",
+            str(cwd),
+            *extra,
+        ],
+        default_command="tail",
+    )
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def test_opencode_watch_emits_silent_activity_updates(fx, monkeypatch, capsys):
+    """Tool-only (empty_text) sessions must still surface activity changes."""
+    import sqlite3
+
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(
+        fx.tmp,
+        cwd,
+        messages=[
+            (
+                "assistant",
+                1,
+                {
+                    "content": [
+                        {
+                            "type": "tool",
+                            "name": "read",
+                            "state": {"status": "completed", "input": {"path": "/secret"}},
+                        }
+                    ]
+                },
+            )
+        ],
+    )
+    sleeps: list[float] = []
+    inserted = {"done": False}
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(obs.time, "monotonic", lambda: clock["t"])
+
+    def advancing_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if not inserted["done"]:
+            with sqlite3.connect(db) as c:
+                c.execute(
+                    "INSERT INTO session_message VALUES(?,?,?,?,?,?,?)",
+                    (
+                        "msg_2",
+                        OSID_V2,
+                        "assistant",
+                        2,
+                        2,
+                        2,
+                        json.dumps(
+                            {
+                                "content": [
+                                    {
+                                        "type": "tool",
+                                        "name": "shell",
+                                        "state": {
+                                            "status": "completed",
+                                            "input": {"command": "cat /etc/shadow"},
+                                        },
+                                    }
+                                ]
+                            }
+                        ),
+                    ),
+                )
+            inserted["done"] = True
+        clock["t"] += seconds
+
+    monkeypatch.setattr(obs.time, "sleep", advancing_sleep)
+    code, out, err = _opencode_watch_main(
+        db,
+        cwd,
+        "--latest",
+        "--activity",
+        "--watch",
+        "0.5",
+        "--timeout",
+        "0.6",
+        capsys=capsys,
+    )
+    assert code == obs.EXIT_TIMEOUT, err
+    assert "read*1" in err
+    assert "shell*1" in err
+    blob = out + err
+    for bad in ("/secret", "cat /etc/shadow", "/etc/shadow"):
+        assert bad not in blob
+    assert sleeps
+
+
+def test_opencode_watch_pins_latest_session(fx, monkeypatch, capsys):
+    """--latest watch must stay bound to the initially verified session."""
+    import sqlite3
+
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(fx.tmp, cwd)
+    newer = "ses_v2fixture0000000002"
+    mutated = {"done": False}
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(obs.time, "monotonic", lambda: clock["t"])
+
+    def advancing_sleep(seconds: float) -> None:
+        if not mutated["done"]:
+            with sqlite3.connect(db) as c:
+                c.execute(
+                    "INSERT INTO session_v2 VALUES(?,?,NULL,9,'slug','0')",
+                    (newer, str(cwd)),
+                )
+                c.execute(
+                    "INSERT INTO session_message VALUES(?,?,?,?,?,?,?)",
+                    (
+                        "msg_new",
+                        newer,
+                        "assistant",
+                        1,
+                        1,
+                        1,
+                        json.dumps({"content": [{"type": "text", "text": "from-newer-session"}]}),
+                    ),
+                )
+                c.execute(
+                    "INSERT INTO session_message VALUES(?,?,?,?,?,?,?)",
+                    (
+                        "msg_extra",
+                        OSID_V2,
+                        "assistant",
+                        3,
+                        3,
+                        3,
+                        json.dumps({"content": [{"type": "text", "text": "pinned-update"}]}),
+                    ),
+                )
+            mutated["done"] = True
+        clock["t"] += seconds
+
+    monkeypatch.setattr(obs.time, "sleep", advancing_sleep)
+    code, out, err = _opencode_watch_main(
+        db, cwd, "--latest", "--watch", "0.5", "--timeout", "0.6", capsys=capsys
+    )
+    assert code == obs.EXIT_TIMEOUT, err
+    assert f"watch bound to session {OSID_V2[:8]}" in err
+    assert "pinned-update" in out
+    assert "from-newer-session" not in out
+
+
+def test_opencode_watch_preserves_repeated_lines_via_overlap(fx, monkeypatch, capsys):
+    import sqlite3
+
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(
+        fx.tmp,
+        cwd,
+        messages=[
+            (
+                "assistant",
+                1,
+                {"content": [{"type": "text", "text": "same\nsame"}]},
+            )
+        ],
+    )
+    mutated = {"done": False}
+    clock = {"t": 0.0}
+    monkeypatch.setattr(obs.time, "monotonic", lambda: clock["t"])
+
+    def advancing_sleep(seconds: float) -> None:
+        if not mutated["done"]:
+            with sqlite3.connect(db) as c:
+                c.execute(
+                    "UPDATE session_message SET data=? WHERE id='msg_1'",
+                    (json.dumps({"content": [{"type": "text", "text": "same\nsame\nsame"}]}),),
+                )
+            mutated["done"] = True
+        clock["t"] += seconds
+
+    monkeypatch.setattr(obs.time, "sleep", advancing_sleep)
+    code, out, err = _opencode_watch_main(
+        db, cwd, "--latest", "--watch", "0.5", "--timeout", "0.6", capsys=capsys
+    )
+    assert code == obs.EXIT_TIMEOUT, err
+    assert out.splitlines() == ["same", "same", "same"]
+
+
+def test_opencode_malformed_supported_tables_distinct_from_missing(fx):
+    import sqlite3
+
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    other = fx.tmp / "other"
+    other.mkdir()
+    db = fx.tmp / "broken_v2.db"
+    with sqlite3.connect(db) as c:
+        c.executescript(
+            "CREATE TABLE session_v2(id TEXT);"
+            "CREATE TABLE session_message(id TEXT);"
+            "INSERT INTO session_v2 VALUES('ses_v2fixture0000000001');"
+        )
+    broken = _otail(fx, db, cwd, "--latest")
+    assert broken.returncode == obs.EXIT_UNRESOLVED
+    assert "unexpected shape" in broken.stderr
+    assert "no verified OpenCode session" not in broken.stderr
+    ok_dir = fx.tmp / "ok"
+    ok_dir.mkdir()
+    missing = _otail(fx, _opencode_v2(ok_dir, cwd), other, "--latest")
+    assert missing.returncode == obs.EXIT_UNRESOLVED
+    assert "no verified OpenCode session" in missing.stderr
+
+
+def test_opencode_line_delta_overlap_semantics():
+    assert obs._opencode_line_delta([], ["a", "b"]) == ["a", "b"]
+    assert obs._opencode_line_delta(["a", "b"], ["a", "b"]) == []
+    assert obs._opencode_line_delta(["a", "b"], ["b", "c"]) == ["c"]
+    assert obs._opencode_line_delta(["a"], ["a", "a"]) == ["a"]
+    assert obs._opencode_line_delta(["x"], ["y", "z"]) == ["y", "z"]
 
 
 # ------------------------------------------------------ DevXKit migration

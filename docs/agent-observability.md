@@ -173,6 +173,7 @@ user text, reasoning, model and metadata are never printed on stdout. Bounds:
 | Outcome | Meaning |
 | --- | --- |
 | unsupported schema | DB lacks both v2 and legacy table sets |
+| DB read / unexpected shape | supported table names present but query/shape fails (distinct from no session) |
 | no verified session | exact cwd / top-level id not found (or unsafe DB) |
 | ambiguous latest | two newest sessions share `time_updated` |
 | empty visible text | session verified but no assistant `text` parts (exit **0**) |
@@ -193,10 +194,13 @@ These concerns stay separate on purpose:
 
 `--watch [SECONDS]` (default interval 2s when the flag is present; range
 0.5–60) requires `--timeout SECONDS`. It re-reads the historical DB
-read-only and prints newly observed visible lines. A watch timeout exits `4`.
-**Silence, an idle gap, or a still-running OpenCode process never means the
-task completed**; OpenCode historical DB has no `task_complete` stop signal
-comparable to Codex follow-log.
+read-only, pins the initially verified session (so `--latest` cannot drift to
+a newer session), prints newly observed visible lines using bounded
+snapshot/overlap semantics (repeated lines are not dropped), and reports
+activity changes even for tool-only/`empty_text` sessions. A watch timeout
+exits `4`. **Silence, an idle gap, or a still-running OpenCode process never
+means the task completed**; OpenCode historical DB has no `task_complete`
+stop signal comparable to Codex follow-log.
 
 Supported agent kinds for `tail`: `codex` (live/historical), `claude` and
 `opencode` (historical). **Cursor is not supported and fails closed (exit 2)**:
