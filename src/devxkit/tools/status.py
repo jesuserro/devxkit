@@ -53,8 +53,9 @@ def build_toolchain_status(
     """Collect offline toolchain status for ``root``.
 
     The project itself is authoritative: ``pyproject.toml``/``uv.lock`` and
-    ``mise.toml`` are read from ``root``. ``dotfiles_root`` is recorded only
-    for diagnostics when a legacy Dotfiles checkout is explicitly configured.
+    ``mise.toml`` are read from ``root``. ``dotfiles_root`` retains its public
+    field name but records the discovered WorkstationKit/compatibility root only
+    for diagnostics.
     """
     run = runner or subprocess.run
     find = which or shutil.which
@@ -68,7 +69,7 @@ def build_toolchain_status(
     notes.append("Status is read-only and offline; locked != latest is not a failure.")
     notes.append("DevXKit uses ty (uv), not Pyright; consumer projects may choose differently.")
     if dotfiles_root is not None:
-        notes.append(f"Legacy Dotfiles root recorded: {dotfiles_root}")
+        notes.append(f"WorkstationKit root recorded: {dotfiles_root}")
     return ToolchainStatusReport(
         root=root, rows=tuple(rows), notes=tuple(notes), dotfiles_root=dotfiles_root
     )

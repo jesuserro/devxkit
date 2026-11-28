@@ -17,7 +17,8 @@ from .wrappers import (
     sanitized_script_environment,
 )
 
-CANONICAL_GITHUB_REPO = "jesuserro/dotfiles"
+CANONICAL_GITHUB_REPO = "jesuserro/workstationkit"
+RETIRED_GITHUB_REPOS = frozenset({"jesuserro/dotfiles"})
 DEFAULT_BRANCH = "main"
 CANONICAL_UPDATE_BACKEND = Path("bin/dotfiles-update")
 
@@ -49,7 +50,7 @@ def _normalize_github_repo(url: str) -> str | None:
         return None
 
     https_match = re.match(
-        r"https?://github\.com/([^/]+)/([^/.]+)(?:\.git)?/?$",
+        r"https://github\.com/([^/]+)/([^/.]+)(?:\.git)?/?$",
         normalized,
         re.IGNORECASE,
     )
@@ -103,10 +104,16 @@ def resolve_update_pull_target(repo_root: Path) -> PullTarget:
     canonical = CANONICAL_GITHUB_REPO.lower()
 
     upstream_repo = _normalize_github_repo(upstream_url) if upstream_url else None
+    origin_repo = _normalize_github_repo(origin_url) if origin_url else None
+    if origin_repo in RETIRED_GITHUB_REPOS or upstream_repo in RETIRED_GITHUB_REPOS:
+        raise UpdatePullTargetError(
+            "Could not resolve safe Git pull target: retired remote configured",
+            origin=origin_url,
+            upstream=upstream_url,
+        )
     if upstream_repo == canonical:
         return PullTarget("upstream", DEFAULT_BRANCH)
 
-    origin_repo = _normalize_github_repo(origin_url) if origin_url else None
     if origin_repo == canonical:
         return PullTarget("origin", DEFAULT_BRANCH)
 
@@ -124,11 +131,11 @@ def _print_pull_target_failure(error: UpdatePullTargetError) -> None:
     print(f"      origin: {origin}", file=sys.stderr)
     print(f"      upstream: {upstream}", file=sys.stderr)
     print("      expected:", file=sys.stderr)
-    print("        - personal/home: origin -> jesuserro/dotfiles", file=sys.stderr)
-    print("        - office/fork: upstream -> jesuserro/dotfiles", file=sys.stderr)
+    print("        - canonical: origin -> jesuserro/workstationkit", file=sys.stderr)
+    print("        - fork: upstream -> jesuserro/workstationkit", file=sys.stderr)
     print("      next:", file=sys.stderr)
     print(
-        "        git remote add upstream https://github.com/jesuserro/dotfiles.git",
+        "        git remote add upstream https://github.com/jesuserro/workstationkit.git",
         file=sys.stderr,
     )
 
@@ -208,7 +215,7 @@ def _run_launcher_command(
 
 
 def run_update_apply(*, full_output: bool = False) -> int:
-    """Run preflight then delegate to the canonical dotfiles-update backend."""
+    """Run the explicitly retained legacy update backend after preflight."""
     root = resolve_dotfiles_root()
 
     preflight = run_make_target(

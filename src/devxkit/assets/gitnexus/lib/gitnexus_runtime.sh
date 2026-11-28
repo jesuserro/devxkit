@@ -26,7 +26,7 @@ _gnx_analyze_has_flag() {
 	return 1
 }
 
-# Dotfiles is a Nix flake + Home Manager checkout (Chezmoi is retired there).
+# WorkstationKit is a Nix flake + Home Manager checkout (Chezmoi is retired there).
 _gnx_is_dotfiles_checkout() {
 	local repo_root="$1"
 	[[ -f "${repo_root}/flake.nix" ]] &&

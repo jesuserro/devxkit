@@ -18,7 +18,10 @@ from .windows_powershell import windows_powershell
 from .winget import winget_console
 from .winget_exec import winget_exec
 
-app = typer.Typer(help="Inspect the central dotfiles repository.", no_args_is_help=True)
+app = typer.Typer(
+    help="Inspect retained Dotfiles compatibility integrations for WorkstationKit.",
+    no_args_is_help=True,
+)
 app.add_typer(mise_app, name="mise")
 app.add_typer(secrets_app, name="secrets")
 app.add_typer(test_app, name="test")
@@ -52,15 +55,15 @@ def doctor(
         typer.Option("--strict", help="Return failure when any readiness warning is present."),
     ] = False,
 ) -> None:
-    """Run fast, local and read-only dotfiles readiness checks."""
+    """Run read-only readiness checks for the retained legacy backend."""
     try:
         root = resolve_dotfiles_root()
     except DotfilesRootError as error:
         results = [
             CheckResult(
-                name="dotfiles-root",
+                name="workstationkit-root",
                 state=CheckState.FAIL,
-                message=f"Dotfiles root is invalid: {error}",
+                message=f"WorkstationKit compatibility backend is unavailable: {error}",
             )
         ]
     else:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clean-HOME standalone validation of an installed DevXKit wheel (no Dotfiles).
+# Clean-HOME standalone validation of an installed DevXKit wheel (no WorkstationKit).
 #
 # Usage: build the wheel and install it into VDIR/venv, then run:
 #   env -i bash clean_home_check.sh VDIR
@@ -27,7 +27,8 @@ H="$RUN/home"
 W="$RUN/work"
 mkdir "$H" "$W" "$W/proc" "$W/bin"
 export HOME="$H" PATH="$V/venv/bin:$W/bin:/usr/bin:/bin" LANG=C.UTF-8
-unset DEVXKIT_DOTFILES_ROOT DEVX_DOTFILES_ROOT DOTFILES_ROOT DEVXKIT_REPOS_FILE DEVX_REPOS_FILE
+unset WORKSTATIONKIT_ROOT DEVXKIT_DOTFILES_ROOT DEVX_DOTFILES_ROOT
+unset DOTFILES_ROOT DOTFILES_DIR DOTFILES_SOURCE DEVXKIT_REPOS_FILE DEVX_REPOS_FILE
 unset XDG_CONFIG_HOME CODEX_HOME CLAUDE_CONFIG_DIR
 # A synthetic consumer contract prevents the source checkout from becoming an
 # accidental ancestor authority when validation scratch space is inside it.
@@ -82,6 +83,7 @@ outcome() { # repo expected (from LAST JSON)
 }
 
 echo "INFO  run directory: $RUN"
+[[ ! -e "$H/workstationkit" ]] && echo "INFO  no ~/workstationkit in clean HOME"
 [[ ! -e "$H/dotfiles" ]] && echo "INFO  no ~/dotfiles in clean HOME"
 before="$(cd "$H" && find . | sort)"
 
@@ -101,6 +103,8 @@ check "devxkit catalog export html" 0 devxkit catalog export "$W/devxkit-catalog
 	{ fail=$((fail + 1)); echo "FAIL    catalog html missing"; }
 check "devxkit tools status (project-first)" 0 devxkit tools status
 check "devxkit agent inventory (project-first)" 0 devxkit agent inventory --json
+check "retired profile backend fails closed" 2 devxkit profile current
+expect "WorkstationKit root not found"
 check "devxkit gitnexus --help lists refresh" 0 devxkit gitnexus --help
 expect "refresh"
 check "gitnexus status --all without inventory" 2 devxkit gitnexus status --all
@@ -244,8 +248,8 @@ check "agent status --json (real /proc)" 0 devxkit agent status --json
 expect '"process_inspection": "available"'
 check "agent tail codex --latest (no sessions)" 3 devxkit agent tail codex --latest --codex-home "$W/codex" --cwd "$W/alpha"
 check "agent tail cursor fails closed" 2 devxkit agent tail cursor --latest
-check "dotfiles group needs explicit checkout" 1 devxkit dotfiles doctor
-expect "required script not found"
+check "dotfiles compatibility group fails closed" 1 devxkit dotfiles doctor
+expect "WorkstationKit root not found"
 
 after="$(cd "$H" && find . | sort)"
 if [[ "$before" == "$after" ]]; then

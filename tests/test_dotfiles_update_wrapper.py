@@ -105,6 +105,29 @@ def test_update_check_delegates_from_dotfiles_root(monkeypatch, tmp_path: Path) 
     assert kwargs["shell"] is False
 
 
+def test_update_check_fails_closed_on_workstationkit_without_legacy_backend(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "workstationkit"
+    root.mkdir()
+    (root / "flake.nix").touch()
+
+    def unexpected_run(*_args, **_kwargs):
+        raise AssertionError("retired update target must not execute on WorkstationKit")
+
+    monkeypatch.setattr("devxkit.dotfiles.wrappers.subprocess.run", unexpected_run)
+    result = runner.invoke(
+        app,
+        ["dotfiles", "update", "--check"],
+        env={"WORKSTATIONKIT_ROOT": str(root)},
+    )
+
+    assert result.exit_code == 2
+    assert "retired Dotfiles backend is unavailable" in result.stderr
+    assert "Nix/Home Manager" in result.stderr
+
+
 def test_update_check_preserves_backend_failure(monkeypatch, tmp_path: Path) -> None:
     root = _valid_dotfiles_root(tmp_path)
     patch_make_backend(monkeypatch, returncode=8)

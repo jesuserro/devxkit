@@ -5,6 +5,7 @@ from typer.testing import CliRunner
 
 from devxkit.dotfiles.apply_flow import (
     PullTarget,
+    UpdatePullTargetError,
     resolve_update_pull_target,
 )
 from devxkit.main import app
@@ -31,7 +32,7 @@ def _invoke(root: Path, *args: str):
 def _mock_git_remotes(
     monkeypatch,
     *,
-    origin: str | None = "https://github.com/jesuserro/dotfiles",
+    origin: str | None = "https://github.com/jesuserro/workstationkit",
     upstream: str | None = None,
 ) -> None:
     def fake_get_remote_url(_repo_root: Path, remote: str) -> str | None:
@@ -164,17 +165,17 @@ def test_apply_scripts_yes_runs_scoped_flow(monkeypatch, tmp_path: Path) -> None
     ("origin", "upstream", "expected"),
     [
         (
-            "https://github.com/jesuserro/dotfiles",
+            "https://github.com/jesuserro/workstationkit",
             None,
             PullTarget("origin", "main"),
         ),
         (
-            "https://github.com/IXATU/dotfiles",
-            "https://github.com/jesuserro/dotfiles",
+            "git@github.com:IXATU/workstationkit.git",
+            "ssh://git@github.com/jesuserro/workstationkit.git",
             PullTarget("upstream", "main"),
         ),
     ],
-    ids=["home-origin", "office-fork-upstream"],
+    ids=["https-origin", "ssh-fork-upstream"],
 )
 def test_resolve_update_pull_target_selects_expected_remote(
     monkeypatch,
@@ -193,7 +194,7 @@ def test_apply_scripts_yes_fails_before_git_when_pull_target_ambiguous(
     root = _valid_dotfiles_root(tmp_path)
     _mock_git_remotes(
         monkeypatch,
-        origin="https://github.com/IXATU/dotfiles",
+        origin="https://github.com/IXATU/workstationkit",
         upstream=None,
     )
     make_calls, apply_calls = _mock_scoped_apply_flow(monkeypatch)
@@ -205,3 +206,39 @@ def test_apply_scripts_yes_fails_before_git_when_pull_target_ambiguous(
     assert len(make_calls) == 1
     assert make_calls[0][0] == ["make", "update-check"]
     assert not any(call[0][:2] == ["git", "pull"] for call in apply_calls)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://github.com/jesuserro/dotfiles.git",
+        "git@github.com:jesuserro/dotfiles.git",
+        "https://github.com/example/workstationkit.git",
+        "http://github.com/jesuserro/workstationkit.git",
+        "https://git.example.test/jesuserro/workstationkit.git",
+    ],
+    ids=["retired-https", "retired-ssh", "unrelated-owner", "insecure-http", "other-host"],
+)
+def test_resolve_update_pull_target_rejects_retired_or_unrelated_origin(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
+) -> None:
+    _mock_git_remotes(monkeypatch, origin=origin, upstream=None)
+
+    with pytest.raises(UpdatePullTargetError, match="safe Git pull target"):
+        resolve_update_pull_target(tmp_path)
+
+
+def test_resolve_update_pull_target_rejects_retired_origin_even_with_canonical_upstream(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _mock_git_remotes(
+        monkeypatch,
+        origin="https://github.com/jesuserro/dotfiles.git",
+        upstream="https://github.com/jesuserro/workstationkit.git",
+    )
+
+    with pytest.raises(UpdatePullTargetError, match="retired remote"):
+        resolve_update_pull_target(tmp_path)

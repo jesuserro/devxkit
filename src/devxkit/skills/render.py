@@ -126,7 +126,7 @@ def render_paths(index: SkillsIndex) -> str:
     paths = index.paths
     lines = [
         f"Project root: {paths.project_root}",
-        f"Dotfiles root: {paths.dotfiles_root or 'unresolved'}",
+        f"Legacy Dotfiles skills root: {paths.dotfiles_root or 'unresolved'}",
         f"Global skills: {paths.global_skills or 'missing'}",
         "Local skills: .agents/skills",
         "Legacy local: .agent/skills",

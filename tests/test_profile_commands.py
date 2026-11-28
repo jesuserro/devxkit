@@ -75,7 +75,8 @@ def test_profile_command_fails_clearly_when_root_is_invalid(tmp_path: Path) -> N
 
     assert result.returncode == 2
     assert "ERROR:" in result.stderr
-    assert "profile-current.sh" in result.stderr
+    assert "WorkstationKit root not found" in result.stderr
+    assert "WORKSTATIONKIT_ROOT" in result.stderr
 
 
 def test_command_execution_explicitly_disables_shell(monkeypatch, tmp_path: Path) -> None:
