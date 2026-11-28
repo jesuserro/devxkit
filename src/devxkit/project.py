@@ -7,7 +7,7 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import typer
 
@@ -15,6 +15,7 @@ from devxkit.context.inspect_make import ADOPTION_TARGETS, collect_make_targets_
 from devxkit.context.models import DEFAULT_CONTEXT_OUTPUT_DIR
 from devxkit.db.config import ConfigError, load_project_db_config
 from devxkit.env_hygiene import apply_npm_env_hygiene_to_project_report
+from devxkit.gitnexus.inventory import InventoryError, RepoInventory, load_inventory
 from devxkit.nested_python import discover_nested_python_projects
 from devxkit.output import JSON_OUTPUT_OPTION, echo_json
 from devxkit.project_capabilities import CapabilityResult, detect_capabilities
@@ -279,6 +280,140 @@ def run_project_doctor(root: Path) -> DoctorReport:
     return report
 
 
+@dataclass(frozen=True, slots=True)
+class ProjectSummaryResult:
+    name: str
+    path: Path
+    project_toml: str
+    result: str
+    ok: int
+    info: int
+    warnings: int
+    errors: int
+    error: str | None = None
+
+
+PROJECT_SUMMARY_SCHEMA_VERSION = 1
+
+
+def build_project_summary(
+    inventory: RepoInventory,
+) -> tuple[list[ProjectSummaryResult], dict[str, Any]]:
+    """Read-only cross-project health summary from an explicit repo inventory."""
+    results: list[ProjectSummaryResult] = []
+    for entry in inventory.repos:
+        if not entry.path.is_dir():
+            results.append(
+                ProjectSummaryResult(
+                    name=entry.name,
+                    path=entry.path,
+                    project_toml="missing",
+                    result="FAIL",
+                    ok=0,
+                    info=0,
+                    warnings=0,
+                    errors=1,
+                    error="repository path is not a directory",
+                )
+            )
+            continue
+        try:
+            report = run_project_doctor(entry.path)
+        except OSError as exc:
+            results.append(
+                ProjectSummaryResult(
+                    name=entry.name,
+                    path=entry.path,
+                    project_toml="unknown",
+                    result="FAIL",
+                    ok=0,
+                    info=0,
+                    warnings=0,
+                    errors=1,
+                    error=f"unable to inspect repository: {exc}",
+                )
+            )
+            continue
+        project_toml = entry.path / ".project.toml"
+        results.append(
+            ProjectSummaryResult(
+                name=entry.name,
+                path=entry.path,
+                project_toml="present" if project_toml.is_file() else "missing",
+                result="PASS" if not report.errors else "FAIL",
+                ok=len(report.ok_lines),
+                info=len(report.info_lines),
+                warnings=len(report.warnings),
+                errors=len(report.errors),
+                error="; ".join(report.errors) if report.errors else None,
+            )
+        )
+    aggregate = {
+        "total": len(results),
+        "pass": sum(1 for r in results if r.result == "PASS"),
+        "fail": sum(1 for r in results if r.result == "FAIL"),
+        "warnings": sum(r.warnings for r in results),
+        "errors": sum(r.errors for r in results),
+    }
+    return results, aggregate
+
+
+def build_project_summary_json_payload(
+    inventory: RepoInventory,
+    results: list[ProjectSummaryResult],
+    aggregate: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "schema_version": PROJECT_SUMMARY_SCHEMA_VERSION,
+        "inventory_source": str(inventory.source),
+        "generator": "devxkit project summary",
+        "aggregate": aggregate,
+        "repos": [
+            {
+                "name": result.name,
+                "path": str(result.path),
+                "project_toml": result.project_toml,
+                "result": result.result,
+                "counts": {
+                    "ok": result.ok,
+                    "info": result.info,
+                    "warnings": result.warnings,
+                    "errors": result.errors,
+                },
+                "error": result.error,
+            }
+            for result in results
+        ],
+    }
+
+
+def render_project_summary(
+    inventory: RepoInventory,
+    results: list[ProjectSummaryResult],
+    aggregate: dict[str, Any],
+) -> str:
+    lines = [
+        "devxkit project summary (read-only)",
+        f"Inventory: {inventory.source}",
+        f"Repos: {aggregate['total']}  PASS={aggregate['pass']}  FAIL={aggregate['fail']}",
+        "",
+    ]
+    for result in results:
+        status = "PASS" if result.result == "PASS" else "FAIL"
+        lines.append(
+            f"{status:<4} {result.name:<20} {result.path!s:<45} "
+            f".project.toml={result.project_toml:<7} "
+            f"ok={result.ok} info={result.info} warn={result.warnings} err={result.errors}"
+        )
+        if result.error:
+            lines.append(f"     ERROR: {result.error}")
+    if aggregate["fail"]:
+        lines.append("")
+        lines.append("At least one repository reported errors; review per-repo diagnostics above.")
+    lines.append("")
+    return "\n".join(lines)
+
+
 @app.command()
 def doctor(
     as_json: JSON_OUTPUT_OPTION = False,
@@ -299,3 +434,48 @@ def doctor(
     exit_code = render_report(report)
     if exit_code:
         raise typer.Exit(code=exit_code)
+
+
+@app.command("summary")
+def summary_command(
+    inventory: Annotated[
+        Path | None,
+        typer.Option(
+            "--inventory",
+            help=(
+                "Path to repo inventory TOML "
+                "(default: discover via DEVXKIT_REPOS_FILE or XDG config)."
+            ),
+            exists=True,
+            file_okay=True,
+            dir_okay=False,
+            readable=True,
+        ),
+    ] = None,
+    as_json: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Read-only cross-project health summary from an explicit repo inventory.
+
+    Repositories are never discovered implicitly. Provide an inventory file or
+    set DEVXKIT_REPOS_FILE. Each listed repo is inspected with the same
+    read-only checks as ``devxkit project doctor``.
+    """
+    try:
+        repo_inventory = load_inventory(inventory)
+    except InventoryError as error:
+        typer.echo(f"ERROR: {error}", err=True)
+        raise typer.Exit(code=2) from None
+
+    results, aggregate = build_project_summary(repo_inventory)
+    if as_json:
+        echo_json(
+            build_project_summary_json_payload(repo_inventory, results, aggregate),
+            sort_keys=True,
+        )
+        if aggregate["fail"]:
+            raise typer.Exit(code=1)
+        return
+
+    typer.echo(render_project_summary(repo_inventory, results, aggregate), nl=False)
+    if aggregate["fail"]:
+        raise typer.Exit(code=1)

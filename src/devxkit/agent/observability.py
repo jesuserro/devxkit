@@ -378,13 +378,19 @@ def build_status(procfs: ProcFS, now: float) -> dict:
         "state_semantics": "RUNNING = process present with this pid+starttime; "
         "UNKNOWN = present but not provably running. "
         "Silence or idleness is never reported as waiting.",
+        "provenance": {
+            "source": str(procfs.root),
+            "identity_method": "pid+starttime_ticks from /proc/PID/stat",
+            "classification": "executable basename and interpreter argv; no env/secret inspection",
+        },
         "agents": agents,
     }
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     now = args.now if args.now is not None else time.time()
-    data = build_status(ProcFS(args.proc_root), now)
+    procfs = ProcFS(args.proc_root)
+    data = build_status(procfs, now)
     unavailable = data["process_inspection"] != "available"
     if args.json:
         print(json.dumps(data, indent=2, sort_keys=True))
@@ -395,9 +401,21 @@ def cmd_status(args: argparse.Namespace) -> int:
             "agents cannot be listed on this platform",
             file=sys.stderr,
         )
+        if args.diagnose:
+            print(
+                "Diagnosis: /proc is not readable or does not exist; "
+                "this tool supports Linux-style /proc only.",
+                file=sys.stderr,
+            )
         return EXIT_UNRESOLVED
     if not data["agents"]:
         print("No agent processes found for the current user.")
+        if args.diagnose:
+            print(
+                "Diagnosis: process table is readable but no codex/claude/cursor/opencode "
+                "process matched. Agents may be closed, running as another user, or using a "
+                "wrapper that hides the executable name."
+            )
         return EXIT_OK
     print(f"{'AGENT':<13} {'PID':>7} {'START':>9} {'DURATION':>9} {'STATE':<8} {'PROJECT':<22} CWD")
     for a in data["agents"]:
@@ -410,6 +428,13 @@ def cmd_status(args: argparse.Namespace) -> int:
         "\nIdentity is pid+start ticks. RUNNING does not mean busy or waiting; "
         "no exit codes are inferred."
     )
+    unknowns = [a for a in data["agents"] if a["state"] == "UNKNOWN"]
+    if unknowns and args.diagnose:
+        print(
+            f"Diagnosis: {len(unknowns)} process(es) are in UNKNOWN state; "
+            "their /proc/PID/stat could not be read as RUNNING. They may be traced, "
+            "stopped, or in a kernel state that does not report R/S/D/I."
+        )
     return EXIT_OK
 
 
@@ -725,7 +750,8 @@ def resolve(args: argparse.Namespace, sessions: list[Session], procfs: ProcFS) -
     if not live:
         note(
             "no live Codex session bound to this project (exact open-file evidence required; "
-            "Codex may append and close the file). Try --latest --follow-log"
+            "Codex may append and close the file). "
+            "Try: devxkit agent tail codex --latest --follow-log"
         )
     else:
         note(
@@ -894,9 +920,43 @@ def cmd_tail_claude(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------
 
 OPENCODE_ID_RE = re.compile(r"^ses_[A-Za-z0-9]{10,64}$")
+OPENCODE_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_./:-]{1,64}$")
 OPENCODE_MAX_DB = 16 * 1024**3
 OPENCODE_MAX_ROWS = 2000
 OPENCODE_MAX_SECONDS = 5.0
+OPENCODE_WATCH_DEFAULT = 2.0
+OPENCODE_WATCH_MIN = 0.5
+OPENCODE_WATCH_MAX = 60.0
+
+
+@dataclass(frozen=True)
+class OpenCodeTailResult:
+    """Structured OpenCode historical read (no private payloads)."""
+
+    status: str  # ok | empty_text | missing_session | unsupported_schema | ambiguous | db_error
+    session_id: str | None = None
+    schema: str | None = None  # v2 | legacy
+    lines: tuple[str, ...] = ()
+    activity: tuple[tuple[str, int], ...] = ()  # (tool_name, count)
+
+
+def _opencode_line_delta(previous: list[str], current: list[str]) -> list[str]:
+    """Emit new lines via bounded suffix/prefix overlap against the prior snapshot.
+
+    Identical repeated lines are preserved when they extend the previous window.
+    No overlap falls back to emitting the full current snapshot (explicit replace).
+    """
+    if not current:
+        return []
+    if not previous:
+        return list(current)
+    if previous == current:
+        return []
+    max_k = min(len(previous), len(current))
+    for k in range(max_k, 0, -1):
+        if previous[-k:] == current[:k]:
+            return list(current[k:])
+    return list(current)
 
 
 def opencode_db_path(db: str | None) -> str:
@@ -908,65 +968,355 @@ def opencode_db_path(db: str | None) -> str:
     return os.path.join(base, "opencode", "opencode.db")
 
 
-def opencode_query(db: str, cwd: str, sid: str | None, n: int):
-    """Return (session_id, lines) or None. Read-only, bounded, exact-directory."""
+def _opencode_table_names(con) -> set[str]:
+    rows = con.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+    ).fetchall()
+    return {r[0] for r in rows if isinstance(r[0], str)}
+
+
+def _opencode_schema_kind(tables: set[str]) -> str | None:
+    """Return 'v2', 'legacy', 'both', or None when neither supported shape is present."""
+    has_v2 = {"session_v2", "session_message"} <= tables
+    has_legacy = {"session", "message", "part"} <= tables
+    if has_v2 and has_legacy:
+        return "both"
+    if has_v2:
+        return "v2"
+    if has_legacy:
+        return "legacy"
+    return None
+
+
+def _opencode_safe_tool_name(name: object) -> str | None:
+    if isinstance(name, str) and OPENCODE_TOOL_NAME_RE.match(name):
+        return name
+    return None
+
+
+def _opencode_collect_text_lines(texts: Iterator[str], n: int) -> list[str]:
+    """Accumulate newest-first text into at most ``n`` sanitized non-empty lines."""
+    newest: list[str] = []
+    total = 0
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        encoded = text.encode("utf-8")
+        if len(encoded) > MAX_LINE:
+            continue
+        total += len(encoded)
+        if total > TAIL_WINDOW:
+            break
+        for line in reversed(text.splitlines()):
+            if line.strip():
+                newest.append(sanitize(line))
+                if len(newest) >= n:
+                    return list(reversed(newest))
+    return list(reversed(newest))
+
+
+def _opencode_activity_from_names(names: list[str]) -> tuple[tuple[str, int], ...]:
+    counts: dict[str, int] = {}
+    order: list[str] = []
+    for name in names:
+        safe = _opencode_safe_tool_name(name)
+        if safe is None:
+            continue
+        if safe not in counts:
+            order.append(safe)
+            counts[safe] = 0
+        counts[safe] += 1
+    return tuple((name, counts[name]) for name in order)
+
+
+def _opencode_parse_v2_message_data(
+    data: object, *, want_text: bool, want_activity: bool
+) -> tuple[list[str], list[str]]:
+    """Extract assistant-visible text and tool names from one message JSON.
+
+    Never returns reasoning text, tool arguments, results, or other private fields.
+    """
+    texts: list[str] = []
+    tools: list[str] = []
+    if not isinstance(data, str):
+        return texts, tools
+    try:
+        payload = json.loads(data)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return texts, tools
+    if not isinstance(payload, dict):
+        return texts, tools
+    content = payload.get("content")
+    if isinstance(content, str):
+        if want_text and content.strip():
+            texts.append(content)
+        return texts, tools
+    if not isinstance(content, list):
+        return texts, tools
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        ptype = part.get("type")
+        if want_text and ptype == "text":
+            text = part.get("text")
+            if isinstance(text, str) and text.strip():
+                texts.append(text)
+        elif want_activity and ptype == "tool":
+            # Only the tool name; ignore state/input/content/output entirely.
+            name = _opencode_safe_tool_name(part.get("name"))
+            if name is not None:
+                tools.append(name)
+    return texts, tools
+
+
+def _opencode_parse_v2_part_row(
+    part_type: object, data: object, *, want_text: bool, want_activity: bool
+) -> tuple[list[str], list[str]]:
+    """Parse a ``session_part`` row; type column is authoritative when present."""
+    texts: list[str] = []
+    tools: list[str] = []
+    ptype = part_type if isinstance(part_type, str) else None
+    payload: object = None
+    if isinstance(data, str):
+        with contextlib.suppress(TypeError, ValueError, json.JSONDecodeError):
+            payload = json.loads(data)
+    if ptype is None and isinstance(payload, dict):
+        raw = payload.get("type")
+        ptype = raw if isinstance(raw, str) else None
+    if want_text and ptype == "text":
+        text = None
+        if isinstance(payload, dict):
+            text = payload.get("text")
+        if isinstance(text, str) and text.strip():
+            texts.append(text)
+    elif want_activity and ptype == "tool":
+        name = None
+        if isinstance(payload, dict):
+            name = payload.get("name") or payload.get("tool")
+        safe = _opencode_safe_tool_name(name)
+        if safe is not None:
+            tools.append(safe)
+    return texts, tools
+
+
+def _opencode_select_session(
+    con, table: str, cwd: str, sid: str | None
+) -> tuple[str | None, str | None]:
+    """Return (session_id, error_status) for an exact-cwd top-level session."""
+    if sid:
+        rows = con.execute(
+            f"SELECT id FROM {table} WHERE id=? AND directory=? AND parent_id IS NULL LIMIT 2",
+            (sid, cwd),
+        ).fetchall()
+    else:
+        rows = con.execute(
+            f"SELECT id, time_updated FROM {table} WHERE directory=? AND parent_id IS NULL "
+            "ORDER BY time_updated DESC, id DESC LIMIT 2",
+            (cwd,),
+        ).fetchall()
+        if len(rows) == 2 and rows[0][1] == rows[1][1]:
+            return None, "ambiguous"
+    if not rows or (sid and len(rows) != 1) or not isinstance(rows[0][0], str):
+        return None, "missing_session"
+    found = rows[0][0]
+    if not OPENCODE_ID_RE.match(found):
+        return None, "missing_session"
+    return found, None
+
+
+def _opencode_read_legacy(
+    con, sid: str, n: int, *, want_activity: bool
+) -> tuple[list[str], tuple[tuple[str, int], ...]]:
+    parts = con.execute(
+        "SELECT json_extract(p.data,'$.text'), json_extract(p.data,'$.type'), "
+        "json_extract(p.data,'$.name'), json_extract(p.data,'$.tool') FROM part p "
+        "JOIN message m ON m.id=p.message_id AND m.session_id=p.session_id "
+        "WHERE p.session_id=? AND json_extract(m.data,'$.role')='assistant' "
+        "ORDER BY p.time_created DESC, p.id DESC LIMIT ?",
+        (sid, OPENCODE_MAX_ROWS),
+    )
+    text_iter_bits: list[str] = []
+    tool_names: list[str] = []
+    for text, ptype, name, tool in parts:
+        if ptype == "text" and isinstance(text, str):
+            text_iter_bits.append(text)
+        elif want_activity and ptype == "tool":
+            safe = _opencode_safe_tool_name(name) or _opencode_safe_tool_name(tool)
+            if safe is not None:
+                tool_names.append(safe)
+    lines = _opencode_collect_text_lines(iter(text_iter_bits), n)
+    return lines, _opencode_activity_from_names(tool_names) if want_activity else ()
+
+
+def _opencode_read_v2(
+    con, tables: set[str], sid: str, n: int, *, want_activity: bool
+) -> tuple[list[str], tuple[tuple[str, int], ...]]:
+    text_bits: list[str] = []
+    tool_names: list[str] = []
+    # Current OpenCode Go stores assistant content on session_message.data.
+    # When session_part rows exist for the session, prefer that normalized table
+    # to avoid double-counting if both are populated.
+    use_parts = False
+    if "session_part" in tables:
+        part_count = con.execute(
+            "SELECT 1 FROM session_part WHERE session_id=? LIMIT 1", (sid,)
+        ).fetchone()
+        use_parts = part_count is not None
+    if use_parts:
+        part_rows = con.execute(
+            "SELECT p.type, p.data FROM session_part p "
+            "JOIN session_message m ON m.id=p.message_id AND m.session_id=p.session_id "
+            "WHERE p.session_id=? AND m.type='assistant' "
+            "ORDER BY m.seq DESC, p.ordinal DESC LIMIT ?",
+            (sid, OPENCODE_MAX_ROWS),
+        )
+        for ptype, data in part_rows:
+            texts, tools = _opencode_parse_v2_part_row(
+                ptype, data, want_text=True, want_activity=want_activity
+            )
+            text_bits.extend(texts)
+            tool_names.extend(tools)
+    else:
+        rows = con.execute(
+            "SELECT data FROM session_message WHERE session_id=? AND type='assistant' "
+            "ORDER BY seq DESC, time_created DESC, id DESC LIMIT ?",
+            (sid, OPENCODE_MAX_ROWS),
+        )
+        for (data,) in rows:
+            texts, tools = _opencode_parse_v2_message_data(
+                data, want_text=True, want_activity=want_activity
+            )
+            text_bits.extend(texts)
+            tool_names.extend(tools)
+    lines = _opencode_collect_text_lines(iter(text_bits), n)
+    return lines, _opencode_activity_from_names(tool_names) if want_activity else ()
+
+
+def opencode_query(
+    db: str,
+    cwd: str,
+    sid: str | None,
+    n: int,
+    *,
+    want_activity: bool = False,
+) -> OpenCodeTailResult:
+    """Read-only, bounded, exact-directory OpenCode historical query.
+
+    Prefers native ``session_v2`` / ``session_message`` / ``session_part`` when
+    present; preserves the legacy ``session`` / ``message`` / ``part`` reader.
+    Distinguishes unsupported schema, missing session, ambiguous latest, empty
+    visible text, DB/shape read errors, and successful text reads. Activity
+    reports tool names/counts only — never arguments, results, or reasoning.
+    """
     import sqlite3
     from urllib.parse import quote
 
-    st = os.lstat(db)
+    try:
+        st = os.lstat(db)
+    except OSError:
+        return OpenCodeTailResult(status="db_error")
     if not statmod.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > OPENCODE_MAX_DB:
-        return None
-    con = sqlite3.connect(f"file:{quote(os.path.abspath(db))}?mode=ro", uri=True, timeout=1.0)
+        return OpenCodeTailResult(status="missing_session")
+    try:
+        con = sqlite3.connect(f"file:{quote(os.path.abspath(db))}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return OpenCodeTailResult(status="db_error")
     try:
         con.execute("PRAGMA query_only=ON")
         deadline = time.monotonic() + OPENCODE_MAX_SECONDS
         con.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10000)
-        if sid:
-            rows = con.execute(
-                "SELECT id FROM session WHERE id=? AND directory=? AND parent_id IS NULL LIMIT 2",
-                (sid, cwd),
-            ).fetchall()
-        else:
-            rows = con.execute(
-                "SELECT id, time_updated FROM session WHERE directory=? AND parent_id IS NULL "
-                "ORDER BY time_updated DESC, id DESC LIMIT 2",
-                (cwd,),
-            ).fetchall()
-            if len(rows) == 2 and rows[0][1] == rows[1][1]:
-                note("ambiguous latest (identical timestamps)")
-                return None
-        if not rows or (sid and len(rows) != 1) or not isinstance(rows[0][0], str):
-            return None
-        sid = rows[0][0]
-        if not OPENCODE_ID_RE.match(sid):
-            return None
-        parts = con.execute(
-            "SELECT json_extract(p.data,'$.text') FROM part p "
-            "JOIN message m ON m.id=p.message_id AND m.session_id=p.session_id "
-            "WHERE p.session_id=? AND json_extract(m.data,'$.role')='assistant' "
-            "AND json_extract(p.data,'$.type')='text' "
-            "AND length(CAST(json_extract(p.data,'$.text') AS BLOB)) <= ? "
-            "ORDER BY p.time_created DESC, p.id DESC LIMIT ?",
-            (sid, MAX_LINE, OPENCODE_MAX_ROWS),
+        try:
+            tables = _opencode_table_names(con)
+            kind = _opencode_schema_kind(tables)
+        except sqlite3.Error:
+            return OpenCodeTailResult(status="db_error")
+        if kind is None:
+            return OpenCodeTailResult(status="unsupported_schema")
+
+        selected: str | None = None
+        schema: str | None = None
+        err: str | None = None
+        # Prefer v2 when both shapes exist: current OpenCode Go writes session_v2.
+        try:
+            if kind in {"v2", "both"}:
+                selected, err = _opencode_select_session(con, "session_v2", cwd, sid)
+                if selected is not None:
+                    schema = "v2"
+                elif err == "ambiguous":
+                    return OpenCodeTailResult(status="ambiguous")
+            if selected is None and kind in {"legacy", "both"}:
+                selected, err = _opencode_select_session(con, "session", cwd, sid)
+                if selected is not None:
+                    schema = "legacy"
+                elif err == "ambiguous":
+                    return OpenCodeTailResult(status="ambiguous")
+        except sqlite3.Error:
+            # Tables exist by name but columns/shape are not queryable as expected.
+            return OpenCodeTailResult(status="db_error")
+        if selected is None or schema is None:
+            return OpenCodeTailResult(status="missing_session")
+
+        try:
+            if schema == "v2":
+                lines, activity = _opencode_read_v2(
+                    con, tables, selected, n, want_activity=want_activity
+                )
+            else:
+                lines, activity = _opencode_read_legacy(
+                    con, selected, n, want_activity=want_activity
+                )
+        except sqlite3.Error:
+            return OpenCodeTailResult(status="db_error")
+        if not lines:
+            return OpenCodeTailResult(
+                status="empty_text",
+                session_id=selected,
+                schema=schema,
+                lines=(),
+                activity=activity,
+            )
+        return OpenCodeTailResult(
+            status="ok",
+            session_id=selected,
+            schema=schema,
+            lines=tuple(lines),
+            activity=activity,
         )
-        newest: list[str] = []
-        total = 0
-        for (text,) in parts:
-            if not isinstance(text, str):
-                continue
-            total += len(text.encode("utf-8"))
-            if total > TAIL_WINDOW:
-                break
-            for line in reversed(text.splitlines()):
-                if line.strip():
-                    newest.append(sanitize(line))
-                    if len(newest) >= n:
-                        break
-            if len(newest) >= n:
-                break
-        return sid, list(reversed(newest))
     finally:
         con.close()
+
+
+def _opencode_format_activity(activity: tuple[tuple[str, int], ...]) -> str:
+    if not activity:
+        return "(none)"
+    return " ".join(f"{name}*{count}" for name, count in activity)
+
+
+def _opencode_emit_result(
+    res: OpenCodeTailResult, cwd: str, *, show_activity: bool, narrative: bool
+) -> int:
+    assert res.session_id is not None and res.schema is not None
+    note(
+        f"session {res.session_id[:8]} schema={res.schema} "
+        f"project={os.path.basename(cwd) or '?'} historical (opencode)"
+    )
+    if show_activity:
+        note(f"activity (tool names/counts only): {_opencode_format_activity(res.activity)}")
+        note(
+            "activity is read-only metadata; it does not include arguments, results, "
+            "or reasoning, and does not prove completion"
+        )
+    if narrative:
+        if res.status == "empty_text":
+            note(
+                "session verified for this exact cwd but has no assistant-visible text "
+                "(tools/reasoning-only or empty); silence is not completion"
+            )
+        else:
+            _emit(list(res.lines))
+    elif res.status == "empty_text" and not show_activity:
+        note("no assistant-visible text for this session")
+    return EXIT_OK
 
 
 def cmd_tail_opencode(args: argparse.Namespace) -> int:
@@ -984,18 +1334,110 @@ def cmd_tail_opencode(args: argparse.Namespace) -> int:
     if not 1 <= args.lines <= MAX_LINES:
         note(f"--lines must be 1..{MAX_LINES}")
         return EXIT_USAGE
+    show_activity = bool(getattr(args, "activity", False))
+    activity_only = bool(getattr(args, "activity_only", False))
+    if activity_only:
+        show_activity = True
+    watch = getattr(args, "watch", None)
+    if watch is not None:
+        if not OPENCODE_WATCH_MIN <= watch <= OPENCODE_WATCH_MAX:
+            note(f"--watch interval must be {OPENCODE_WATCH_MIN:g}..{OPENCODE_WATCH_MAX:g} seconds")
+            return EXIT_USAGE
+        if args.timeout is None:
+            note("--watch requires --timeout SECONDS (bounded polling; silence \u2260 completion)")
+            return EXIT_USAGE
+        if not 0 < args.timeout <= FOLLOW_LOG_MAX_TIMEOUT:
+            note(f"--timeout must be >0 and <= {FOLLOW_LOG_MAX_TIMEOUT:g} with --watch")
+            return EXIT_USAGE
     cwd = os.path.realpath(args.cwd or os.getcwd())
+    db = opencode_db_path(args.opencode_db)
+    # Pin the first verified session for --latest watch so later polls never
+    # silently switch to a newer session that appears for the same cwd.
+    bound_sid: str | None = args.session
+
+    def once() -> OpenCodeTailResult:
+        return opencode_query(db, cwd, bound_sid, args.lines, want_activity=show_activity)
+
     try:
-        res = opencode_query(opencode_db_path(args.opencode_db), cwd, args.session, args.lines)
+        res = once()
     except (OSError, sqlite3.Error):
-        res = None
-    if res is None:
+        res = OpenCodeTailResult(status="db_error")
+
+    def handle(res: OpenCodeTailResult) -> int:
+        if res.status == "unsupported_schema":
+            note(
+                "OpenCode DB schema unsupported: need session_v2+session_message "
+                "(optionally session_part) or legacy session+message+part"
+            )
+            return EXIT_UNRESOLVED
+        if res.status == "db_error":
+            note(
+                "OpenCode DB read failed or supported tables have unexpected shape "
+                "(distinct from no matching session)"
+            )
+            return EXIT_UNRESOLVED
+        if res.status == "ambiguous":
+            note("ambiguous latest (identical timestamps)")
+            return EXIT_UNRESOLVED
+        if res.status == "missing_session":
+            note("no verified OpenCode session for this exact cwd (fail closed)")
+            return EXIT_UNRESOLVED
+        if res.status in {"ok", "empty_text"}:
+            return _opencode_emit_result(
+                res, cwd, show_activity=show_activity, narrative=not activity_only
+            )
         note("no verified OpenCode session for this exact cwd (fail closed)")
         return EXIT_UNRESOLVED
-    sid, lines = res
-    note(f"session {sid[:8]} project={os.path.basename(cwd) or '?'} historical (opencode)")
-    _emit(lines)
-    return EXIT_OK
+
+    if watch is None:
+        return handle(res)
+
+    # Bounded watch polling: re-read historical DB; never claim completion from
+    # silence, process existence, or idle gaps.
+    note(
+        f"watch polling every {watch:g}s for up to {args.timeout:g}s "
+        "(read-only; silence/process presence does not mean completion)"
+    )
+    deadline = time.monotonic() + float(args.timeout)
+    first = handle(res)
+    if first != EXIT_OK:
+        return first
+    if res.session_id:
+        bound_sid = res.session_id
+        note(f"watch bound to session {res.session_id[:8]} (exact identity pinned)")
+    seen = list(res.lines)
+    last_activity = res.activity if show_activity else ()
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(watch, remaining))
+        try:
+            nxt = once()
+        except (OSError, sqlite3.Error):
+            note("watch poll failed to read DB; stopping without completion claim")
+            return EXIT_UNRESOLVED
+        if nxt.status in {"missing_session", "unsupported_schema", "ambiguous", "db_error"}:
+            return handle(nxt)
+        if nxt.status not in {"ok", "empty_text"}:
+            return handle(nxt)
+        if bound_sid and nxt.session_id and nxt.session_id != bound_sid:
+            note("watch session identity changed unexpectedly; stopping without completion claim")
+            return EXIT_UNRESOLVED
+        current_lines = list(nxt.lines)
+        new_lines = _opencode_line_delta(seen, current_lines)
+        if new_lines and not activity_only:
+            _emit(new_lines)
+        seen = current_lines
+        if show_activity and nxt.activity != last_activity:
+            note("activity (tool names/counts only): " + _opencode_format_activity(nxt.activity))
+            last_activity = nxt.activity
+        # empty_text / unchanged narrative: keep polling until timeout
+    note(
+        "watch timeout reached; timeout is not proof of completion "
+        "(no task_complete signal in OpenCode historical DB)"
+    )
+    return EXIT_TIMEOUT
 
 
 def cmd_tail(args: argparse.Namespace) -> int:
@@ -1171,6 +1613,11 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         "Read-only; no model, no signals.",
     )
     st.add_argument("--json", action="store_true", help="machine-readable output")
+    st.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="print actionable diagnostics when no agents are found or states are unknown",
+    )
     st.add_argument("--proc-root", default="/proc", help=argparse.SUPPRESS)
     st.add_argument("--now", type=float, default=None, help=argparse.SUPPRESS)
     tl = sub.add_parser(
@@ -1227,6 +1674,27 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         "--opencode-db",
         default=None,
         help="OpenCode SQLite DB (default: $XDG_DATA_HOME/opencode/opencode.db)",
+    )
+    tl.add_argument(
+        "--activity",
+        action="store_true",
+        help="OpenCode: also report recent tool names/counts on stderr "
+        "(never arguments, results, or reasoning)",
+    )
+    tl.add_argument(
+        "--activity-only",
+        action="store_true",
+        help="OpenCode: report tool activity only; do not print assistant narrative text",
+    )
+    tl.add_argument(
+        "--watch",
+        type=float,
+        nargs="?",
+        const=OPENCODE_WATCH_DEFAULT,
+        default=None,
+        help="OpenCode: bounded read-only DB polling interval in seconds "
+        f"(default {OPENCODE_WATCH_DEFAULT:g} when flag present; requires --timeout; "
+        "silence/process presence is not completion)",
     )
     tl.add_argument("--proc-root", default="/proc", help=argparse.SUPPRESS)
     return ap

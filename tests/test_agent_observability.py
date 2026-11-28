@@ -226,6 +226,34 @@ def test_status_without_process_table_is_explicitly_unavailable(fx):
     )
 
 
+def test_status_json_includes_provenance_contract(fx):
+    repo = fx.repo("proj")
+    fx.process(100, "/bin/codex", repo)
+    r = run_cli(fx, "status", "--json", "--proc-root", str(fx.proc), "--now", str(BTIME + 10))
+    assert r.returncode == 0
+    data = json.loads(r.stdout)
+    assert data["provenance"]["source"] == str(fx.proc)
+    assert "pid+starttime_ticks" in data["provenance"]["identity_method"]
+    assert "no env/secret inspection" in data["provenance"]["classification"]
+
+
+def test_status_diagnose_actionable_when_no_agents(fx):
+    (fx.tmp / "empty").mkdir()
+    r = run_cli(fx, "status", "--proc-root", str(fx.tmp / "empty"), "--diagnose")
+    assert r.returncode == 0
+    assert "No agent processes found" in r.stdout
+    assert "process table is readable but no" in r.stdout
+    assert "--latest --follow-log" not in r.stdout
+
+
+def test_status_diagnose_actionable_when_proc_unavailable(fx):
+    missing = str(fx.tmp / "no-proc")
+    r = run_cli(fx, "status", "--proc-root", missing, "--diagnose")
+    assert r.returncode == obs.EXIT_UNRESOLVED
+    assert "process inspection unavailable" in r.stderr
+    assert "Diagnosis:" in r.stderr
+
+
 # ---------------------------------------------------------------- tail
 
 
@@ -972,6 +1000,442 @@ def test_opencode_oversized_part_is_not_truncated(fx):
         )
     r = _otail(fx, db, cwd, "--latest")
     assert r.returncode == 0 and r.stdout.splitlines() == ["hi", "there"]
+
+
+OSID_V2 = "ses_v2fixture0000000001"
+
+
+def _opencode_v2(tmp_path, cwd, *, parent=None, sid=OSID_V2, messages=None, with_parts=False):
+    """Synthetic native OpenCode Go schema (session_v2/session_message[/session_part])."""
+    import sqlite3
+
+    db = tmp_path / "oc_v2.db"
+    c = sqlite3.connect(db)
+    c.executescript(
+        "CREATE TABLE session_v2("
+        "id TEXT, directory TEXT, parent_id TEXT, time_updated INT, slug TEXT, version TEXT);"
+        "CREATE TABLE session_message("
+        "id TEXT, session_id TEXT, type TEXT, seq INT,"
+        " time_created INT, time_updated INT, data TEXT);"
+        "CREATE TABLE session_part("
+        "message_id TEXT, session_id TEXT, ordinal INT, type TEXT, call_id TEXT, "
+        "time_created INT, time_updated INT, data TEXT, "
+        "PRIMARY KEY(message_id, ordinal));"
+    )
+    c.execute(
+        "INSERT INTO session_v2 VALUES(?,?,?,1,'slug','0')",
+        (sid, str(cwd), parent),
+    )
+    if messages is None:
+        messages = [
+            (
+                "assistant",
+                1,
+                {
+                    "content": [
+                        {"type": "reasoning", "text": "SECRET_REASONING", "time": {}},
+                        {
+                            "type": "tool",
+                            "name": "shell",
+                            "id": "call_1",
+                            "state": {
+                                "status": "completed",
+                                "input": {"command": "cat /etc/shadow"},
+                                "content": [{"type": "text", "text": "SHADOWDATA"}],
+                            },
+                            "time": {},
+                        },
+                        {"type": "text", "text": "visible\nline"},
+                    ]
+                },
+            ),
+            ("user", 2, {"text": "USER_PROMPT_SECRET"}),
+        ]
+    for i, (mtype, seq, payload) in enumerate(messages, start=1):
+        mid = f"msg_{i}"
+        c.execute(
+            "INSERT INTO session_message VALUES(?,?,?,?,?,?,?)",
+            (mid, sid, mtype, seq, seq, seq, json.dumps(payload)),
+        )
+        if with_parts and mtype == "assistant":
+            content = payload.get("content")
+            if isinstance(content, list):
+                for ord_, part in enumerate(content):
+                    if not isinstance(part, dict):
+                        continue
+                    c.execute(
+                        "INSERT INTO session_part VALUES(?,?,?,?,NULL,?,?,?)",
+                        (
+                            mid,
+                            sid,
+                            ord_,
+                            part.get("type"),
+                            seq,
+                            seq,
+                            json.dumps(part),
+                        ),
+                    )
+    c.commit()
+    c.close()
+    return db
+
+
+def test_opencode_v2_visible_text_only(fx):
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(fx.tmp, cwd)
+    r = _otail(fx, db, cwd, "--latest")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["visible", "line"]
+    blob = r.stdout + r.stderr
+    for bad in ("SECRET_REASONING", "cat /etc/shadow", "SHADOWDATA", "USER_PROMPT_SECRET"):
+        assert bad not in blob
+    assert "schema=v2" in r.stderr
+
+
+def test_opencode_v2_session_part_preferred_when_present(fx):
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(fx.tmp, cwd, with_parts=True)
+    r = _otail(fx, db, cwd, "--latest")
+    assert r.returncode == 0 and r.stdout.splitlines() == ["visible", "line"]
+    assert "SECRET_REASONING" not in r.stdout + r.stderr
+
+
+def test_opencode_v2_empty_text_distinct_from_missing(fx):
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    other = fx.tmp / "other"
+    other.mkdir()
+    db = _opencode_v2(
+        fx.tmp,
+        cwd,
+        messages=[
+            (
+                "assistant",
+                1,
+                {
+                    "content": [
+                        {"type": "reasoning", "text": "only-thinking"},
+                        {
+                            "type": "tool",
+                            "name": "read",
+                            "state": {"status": "completed", "input": {"path": "/secret"}},
+                        },
+                    ]
+                },
+            )
+        ],
+    )
+    empty = _otail(fx, db, cwd, "--latest")
+    assert empty.returncode == 0, empty.stderr
+    assert empty.stdout == ""
+    assert "no assistant-visible text" in empty.stderr
+    assert "/secret" not in empty.stderr
+    missing = _otail(fx, db, other, "--latest")
+    assert missing.returncode == obs.EXIT_UNRESOLVED
+    assert "no verified OpenCode session" in missing.stderr
+
+
+def test_opencode_v2_activity_privacy(fx):
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(fx.tmp, cwd)
+    r = _otail(fx, db, cwd, "--latest", "--activity")
+    assert r.returncode == 0, r.stderr
+    assert "shell*1" in r.stderr
+    assert "activity (tool names/counts only)" in r.stderr
+    blob = r.stdout + r.stderr
+    for bad in ("cat /etc/shadow", "SHADOWDATA", "SECRET_REASONING", "/etc/shadow"):
+        assert bad not in blob
+    only = _otail(fx, db, cwd, "--latest", "--activity-only")
+    assert only.returncode == 0
+    assert only.stdout == ""
+    assert "shell*1" in only.stderr
+
+
+def test_opencode_unsupported_schema_distinct(fx):
+    import sqlite3
+
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = fx.tmp / "weird.db"
+    with sqlite3.connect(db) as c:
+        c.execute("CREATE TABLE unrelated(id TEXT)")
+        c.execute("INSERT INTO unrelated VALUES('x')")
+    r = _otail(fx, db, cwd, "--latest")
+    assert r.returncode == obs.EXIT_UNRESOLVED
+    assert "schema unsupported" in r.stderr
+
+
+def test_opencode_legacy_still_works_alongside_v2_preference(fx):
+    """Legacy-only DB keeps working; wrong cwd still fails closed."""
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    other = fx.tmp / "other"
+    other.mkdir()
+    db = _opencode(fx.tmp, cwd)
+    r = _otail(fx, db, cwd, "--latest")
+    assert r.returncode == 0 and r.stdout.splitlines() == ["hi", "there"]
+    assert "schema=legacy" in r.stderr
+    assert _otail(fx, db, other, "--latest").returncode == obs.EXIT_UNRESOLVED
+
+
+def test_opencode_v2_child_session_excluded(fx):
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(fx.tmp, cwd, parent="ses_parent0000000")
+    assert _otail(fx, db, cwd, "--latest").returncode == obs.EXIT_UNRESOLVED
+
+
+def test_opencode_watch_requires_timeout(fx):
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(fx.tmp, cwd)
+    r = _otail(fx, db, cwd, "--latest", "--watch")
+    assert r.returncode == obs.EXIT_USAGE
+    assert "requires --timeout" in r.stderr
+
+
+def test_opencode_watch_timeout_not_completion(fx):
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(fx.tmp, cwd)
+    r = _otail(fx, db, cwd, "--latest", "--watch", "0.5", "--timeout", "0.6")
+    assert r.returncode == obs.EXIT_TIMEOUT
+    assert "silence/process presence does not mean completion" in r.stderr
+    assert "timeout is not proof of completion" in r.stderr
+    assert "watch bound to session" in r.stderr
+    assert r.stdout.splitlines() == ["visible", "line"]
+
+
+def _opencode_watch_main(db, cwd, *extra, capsys):
+    """In-process watch entry so monkeypatched sleep/clock apply."""
+    code = obs.main(
+        [
+            "opencode",
+            "--opencode-db",
+            str(db),
+            "--cwd",
+            str(cwd),
+            *extra,
+        ],
+        default_command="tail",
+    )
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def test_opencode_watch_emits_silent_activity_updates(fx, monkeypatch, capsys):
+    """Tool-only (empty_text) sessions must still surface activity changes."""
+    import sqlite3
+
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(
+        fx.tmp,
+        cwd,
+        messages=[
+            (
+                "assistant",
+                1,
+                {
+                    "content": [
+                        {
+                            "type": "tool",
+                            "name": "read",
+                            "state": {"status": "completed", "input": {"path": "/secret"}},
+                        }
+                    ]
+                },
+            )
+        ],
+    )
+    sleeps: list[float] = []
+    inserted = {"done": False}
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(obs.time, "monotonic", lambda: clock["t"])
+
+    def advancing_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if not inserted["done"]:
+            with sqlite3.connect(db) as c:
+                c.execute(
+                    "INSERT INTO session_message VALUES(?,?,?,?,?,?,?)",
+                    (
+                        "msg_2",
+                        OSID_V2,
+                        "assistant",
+                        2,
+                        2,
+                        2,
+                        json.dumps(
+                            {
+                                "content": [
+                                    {
+                                        "type": "tool",
+                                        "name": "shell",
+                                        "state": {
+                                            "status": "completed",
+                                            "input": {"command": "cat /etc/shadow"},
+                                        },
+                                    }
+                                ]
+                            }
+                        ),
+                    ),
+                )
+            inserted["done"] = True
+        clock["t"] += seconds
+
+    monkeypatch.setattr(obs.time, "sleep", advancing_sleep)
+    code, out, err = _opencode_watch_main(
+        db,
+        cwd,
+        "--latest",
+        "--activity",
+        "--watch",
+        "0.5",
+        "--timeout",
+        "0.6",
+        capsys=capsys,
+    )
+    assert code == obs.EXIT_TIMEOUT, err
+    assert "read*1" in err
+    assert "shell*1" in err
+    blob = out + err
+    for bad in ("/secret", "cat /etc/shadow", "/etc/shadow"):
+        assert bad not in blob
+    assert sleeps
+
+
+def test_opencode_watch_pins_latest_session(fx, monkeypatch, capsys):
+    """--latest watch must stay bound to the initially verified session."""
+    import sqlite3
+
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(fx.tmp, cwd)
+    newer = "ses_v2fixture0000000002"
+    mutated = {"done": False}
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(obs.time, "monotonic", lambda: clock["t"])
+
+    def advancing_sleep(seconds: float) -> None:
+        if not mutated["done"]:
+            with sqlite3.connect(db) as c:
+                c.execute(
+                    "INSERT INTO session_v2 VALUES(?,?,NULL,9,'slug','0')",
+                    (newer, str(cwd)),
+                )
+                c.execute(
+                    "INSERT INTO session_message VALUES(?,?,?,?,?,?,?)",
+                    (
+                        "msg_new",
+                        newer,
+                        "assistant",
+                        1,
+                        1,
+                        1,
+                        json.dumps({"content": [{"type": "text", "text": "from-newer-session"}]}),
+                    ),
+                )
+                c.execute(
+                    "INSERT INTO session_message VALUES(?,?,?,?,?,?,?)",
+                    (
+                        "msg_extra",
+                        OSID_V2,
+                        "assistant",
+                        3,
+                        3,
+                        3,
+                        json.dumps({"content": [{"type": "text", "text": "pinned-update"}]}),
+                    ),
+                )
+            mutated["done"] = True
+        clock["t"] += seconds
+
+    monkeypatch.setattr(obs.time, "sleep", advancing_sleep)
+    code, out, err = _opencode_watch_main(
+        db, cwd, "--latest", "--watch", "0.5", "--timeout", "0.6", capsys=capsys
+    )
+    assert code == obs.EXIT_TIMEOUT, err
+    assert f"watch bound to session {OSID_V2[:8]}" in err
+    assert "pinned-update" in out
+    assert "from-newer-session" not in out
+
+
+def test_opencode_watch_preserves_repeated_lines_via_overlap(fx, monkeypatch, capsys):
+    import sqlite3
+
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    db = _opencode_v2(
+        fx.tmp,
+        cwd,
+        messages=[
+            (
+                "assistant",
+                1,
+                {"content": [{"type": "text", "text": "same\nsame"}]},
+            )
+        ],
+    )
+    mutated = {"done": False}
+    clock = {"t": 0.0}
+    monkeypatch.setattr(obs.time, "monotonic", lambda: clock["t"])
+
+    def advancing_sleep(seconds: float) -> None:
+        if not mutated["done"]:
+            with sqlite3.connect(db) as c:
+                c.execute(
+                    "UPDATE session_message SET data=? WHERE id='msg_1'",
+                    (json.dumps({"content": [{"type": "text", "text": "same\nsame\nsame"}]}),),
+                )
+            mutated["done"] = True
+        clock["t"] += seconds
+
+    monkeypatch.setattr(obs.time, "sleep", advancing_sleep)
+    code, out, err = _opencode_watch_main(
+        db, cwd, "--latest", "--watch", "0.5", "--timeout", "0.6", capsys=capsys
+    )
+    assert code == obs.EXIT_TIMEOUT, err
+    assert out.splitlines() == ["same", "same", "same"]
+
+
+def test_opencode_malformed_supported_tables_distinct_from_missing(fx):
+    import sqlite3
+
+    cwd = fx.tmp / "proj"
+    cwd.mkdir()
+    other = fx.tmp / "other"
+    other.mkdir()
+    db = fx.tmp / "broken_v2.db"
+    with sqlite3.connect(db) as c:
+        c.executescript(
+            "CREATE TABLE session_v2(id TEXT);"
+            "CREATE TABLE session_message(id TEXT);"
+            "INSERT INTO session_v2 VALUES('ses_v2fixture0000000001');"
+        )
+    broken = _otail(fx, db, cwd, "--latest")
+    assert broken.returncode == obs.EXIT_UNRESOLVED
+    assert "unexpected shape" in broken.stderr
+    assert "no verified OpenCode session" not in broken.stderr
+    ok_dir = fx.tmp / "ok"
+    ok_dir.mkdir()
+    missing = _otail(fx, _opencode_v2(ok_dir, cwd), other, "--latest")
+    assert missing.returncode == obs.EXIT_UNRESOLVED
+    assert "no verified OpenCode session" in missing.stderr
+
+
+def test_opencode_line_delta_overlap_semantics():
+    assert obs._opencode_line_delta([], ["a", "b"]) == ["a", "b"]
+    assert obs._opencode_line_delta(["a", "b"], ["a", "b"]) == []
+    assert obs._opencode_line_delta(["a", "b"], ["b", "c"]) == ["c"]
+    assert obs._opencode_line_delta(["a"], ["a", "a"]) == ["a"]
+    assert obs._opencode_line_delta(["x"], ["y", "z"]) == ["y", "z"]
 
 
 # ------------------------------------------------------ DevXKit migration

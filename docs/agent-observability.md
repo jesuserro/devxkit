@@ -143,25 +143,64 @@ lines, last 8 MiB, `--lines` 1..1000).
 ## `devxkit agent tail opencode` (historical sessions only)
 
 ```text
-devxkit agent tail opencode (--latest | --session ses_ID) [--lines N] [--cwd DIR] [--opencode-db FILE]
+devxkit agent tail opencode (--latest | --session ses_ID) [--lines N]
+                 [--cwd DIR] [--opencode-db FILE]
+                 [--activity | --activity-only]
+                 [--watch [SECONDS] --timeout SECONDS]
 ```
 
 Source: `$XDG_DATA_HOME/opencode/opencode.db` (default
 `~/.local/share/opencode/opencode.db`), SQLite opened with URI `mode=ro` plus
-`PRAGMA query_only=ON`. Supported tables:
-`session(id, directory, parent_id, time_updated)`,
-`message(id, session_id, time_created, data JSON{role})`,
-`part(id, message_id, session_id, time_created, data JSON{type,text})`.
-Fail closed unless the DB is a regular non-symlink file owned by the current
-user (≤ 16 GiB), `session.directory` equals the **exact** realpath of `--cwd`,
-`parent_id IS NULL` (main sessions; sub-agent sessions are never shown), and
-the id matches `ses_[A-Za-z0-9]{10,64}` (`--session` needs the full id).
-Parts are joined on the same `session_id`; only `message.role = assistant`
-with `part.type = text` is printed (sanitized/redacted). Tool parts/results,
-user text, reasoning, model and metadata are never selected. Bounds: ≤ 2000
-rows, text ≤ 256 KiB per part (larger parts are skipped), total ≤ 8 MiB, 5 s query deadline. `--latest` fails on
-identical `time_updated`. `--pid`, `--follow-log` and live selection are
-refused. No signals are sent.
+`PRAGMA query_only=ON`. Version-aware schema support:
+
+| Schema | Tables | Visible narrative |
+| --- | --- | --- |
+| **Native v2** (current OpenCode Go) | `session_v2`, `session_message`, optional `session_part` | `session_message.type='assistant'` content parts with `type=text` (or `session_part` rows when present for that session) |
+| **Legacy** | `session`, `message`, `part` | `message.role=assistant` + `part.type=text` |
+
+When both shapes exist, **v2 is preferred** for the exact cwd. Fail closed
+unless the DB is a regular non-symlink file owned by the current user
+(≤ 16 GiB), the session `directory` equals the **exact** realpath of `--cwd`,
+`parent_id IS NULL` (top-level / main sessions only), and the id matches
+`ses_[A-Za-z0-9]{10,64}` (`--session` needs the full id). Tool parts/results,
+user text, reasoning, model and metadata are never printed on stdout. Bounds:
+≤ 2000 rows, text ≤ 256 KiB per part (larger parts skipped), total ≤ 8 MiB,
+5 s query deadline. `--latest` fails on identical `time_updated`. `--pid`,
+`--follow-log` and live selection are refused. No signals are sent.
+
+### Distinct outcomes (stderr notes; exit 3 unless noted)
+
+| Outcome | Meaning |
+| --- | --- |
+| unsupported schema | DB lacks both v2 and legacy table sets |
+| DB read / unexpected shape | supported table names present but query/shape fails (distinct from no session) |
+| no verified session | exact cwd / top-level id not found (or unsafe DB) |
+| ambiguous latest | two newest sessions share `time_updated` |
+| empty visible text | session verified but no assistant `text` parts (exit **0**) |
+| ok | assistant-visible lines on stdout (exit **0**) |
+
+### Runtime vs activity vs narrative
+
+These concerns stay separate on purpose:
+
+- **Runtime** — `devxkit agent status`: process presence only (`RUNNING` ≠
+  busy/idle/complete).
+- **Activity** — `devxkit agent tail opencode … --activity` (or
+  `--activity-only`): recent tool **names and counts** on stderr. Never
+  arguments, results, reasoning, paths from tool state, or raw JSON.
+- **Visible narrative** — default stdout: assistant-visible text only.
+
+### Watch polling
+
+`--watch [SECONDS]` (default interval 2s when the flag is present; range
+0.5–60) requires `--timeout SECONDS`. It re-reads the historical DB
+read-only, pins the initially verified session (so `--latest` cannot drift to
+a newer session), prints newly observed visible lines using bounded
+snapshot/overlap semantics (repeated lines are not dropped), and reports
+activity changes even for tool-only/`empty_text` sessions. A watch timeout
+exits `4`. **Silence, an idle gap, or a still-running OpenCode process never
+means the task completed**; OpenCode historical DB has no `task_complete`
+stop signal comparable to Codex follow-log.
 
 Supported agent kinds for `tail`: `codex` (live/historical), `claude` and
 `opencode` (historical). **Cursor is not supported and fails closed (exit 2)**:
@@ -173,7 +212,9 @@ faked.
 
 - Tests: `tests/test_agent_observability.py` (ported suite plus DevXKit cases)
   use synthetic `/proc` trees and JSONL/SQLite sessions and run through
-  `python -m devxkit.main agent …`.
+  `python -m devxkit.main agent …`. Public fixtures use synthetic session ids
+  and paths only — never real local transcripts.
 - Not proven: following a real live Codex process holding its rollout open,
   other agents' log formats, and consumer delegation (a Dotfiles change after
-  a published DevXKit release).
+  a published DevXKit release). Live OpenCode verification is optional and
+  read-only; do not commit real session ids, paths or transcript text.

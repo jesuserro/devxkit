@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -496,3 +497,69 @@ def test_adoption_simulation_from_templates(
     assert "OK: .agents/context gitignore: present" in result.stdout
     assert "WARN: DATABASE_URL: missing or empty" in result.stdout
     assert "Result: PASS" in result.stdout
+
+
+def test_project_summary_without_inventory_exits_usage(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("DEVXKIT_REPOS_FILE", raising=False)
+    monkeypatch.delenv("DEVX_REPOS_FILE", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["project", "summary"])
+
+    assert result.exit_code == 2
+    assert "repository inventory not found" in result.stderr
+    assert "repositories are never discovered" in result.stderr
+
+
+def test_project_summary_reports_cross_project_health(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inventory = tmp_path / "repos.toml"
+    good = tmp_path / "good"
+    bad = tmp_path / "bad"
+    missing = tmp_path / "missing"
+    good.mkdir()
+    bad.mkdir()
+    (good / ".project.toml").write_text(_minimal_project_toml(), encoding="utf-8")
+    (bad / ".project.toml").write_text("[project\nname = broken\n", encoding="utf-8")
+    inventory.write_text(
+        'schema_version = 1\n\n[[repos]]\nname = "good"\npath = "good"\n\n'
+        '[[repos]]\nname = "bad"\npath = "bad"\n\n'
+        f'[[repos]]\nname = "missing"\npath = "{missing}"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["project", "summary", "--inventory", str(inventory)])
+
+    assert result.exit_code == 1
+    assert "devxkit project summary (read-only)" in result.stdout
+    assert "PASS good" in result.stdout
+    assert "FAIL bad" in result.stdout
+    assert "FAIL missing" in result.stdout
+    assert "Repos: 3  PASS=1  FAIL=2" in result.stdout
+
+
+def test_project_summary_json_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    inventory = tmp_path / "repos.toml"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".project.toml").write_text(_minimal_project_toml(), encoding="utf-8")
+    inventory.write_text(
+        'schema_version = 1\n\n[[repos]]\nname = "repo"\npath = "repo"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["project", "summary", "--inventory", str(inventory), "--json"])
+
+    assert result.exit_code == 0
+    data = json.loads(result.stdout)
+    assert data["schema_version"] == 1
+    assert data["generator"] == "devxkit project summary"
+    assert data["aggregate"] == {"total": 1, "pass": 1, "fail": 0, "warnings": 2, "errors": 0}
+    assert data["repos"][0]["name"] == "repo"
+    assert data["repos"][0]["result"] == "PASS"
