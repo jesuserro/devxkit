@@ -1,0 +1,20 @@
+{
+  "action": "created",
+  "repository": {
+    "full_name": "example/project"
+  },
+  "issue": {
+    "number": 180,
+    "pull_request": {
+      "url": "https://api.github.com/repos/example/project/pulls/180"
+    }
+  },
+  "comment": {
+    "id": 1800001,
+    "body": "<!-- dil-implementer-delivery:v1 -->\n# IMPLEMENTER DELIVERY PACK v1\n\nSTATUS: IMPLEMENTER_STOP\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nBRANCH: feature/180-example\n",
+    "html_url": "https://github.com/example/project/pull/180#issuecomment-1800001",
+    "user": {
+      "login": "example-user"
+    }
+  }
+}

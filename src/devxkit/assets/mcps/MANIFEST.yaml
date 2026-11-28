@@ -1,0 +1,26 @@
+# DevXKit-owned capability intent. Runtime credentials and client configuration
+# remain user/workstation concerns and deliberately do not live here.
+version: 1
+mcps:
+  - {id: context7, description: Current library and framework documentation}
+  - {id: dagster, description: Dagster definitions and runs}
+  - {id: docker, description: Docker container workflows}
+  - {id: excalidraw_canvas, description: Editable Excalidraw canvas diagrams}
+  - {id: fetch, description: Read-only HTTP retrieval}
+  - {id: filesystem, description: Allowlist-scoped filesystem access}
+  - {id: git, description: Repository-local Git operations}
+  - {id: github, description: GitHub collaboration APIs}
+  - {id: gitnexus, description: Repository graph and structural analysis}
+  - {id: grafana, description: Grafana dashboards and incidents}
+  - {id: loki, description: Loki log queries}
+  - {id: minio, description: MinIO object storage operations}
+  - {id: obsidian, description: Obsidian vault operations}
+  - {id: opentelemetry, description: OpenTelemetry conventions and backends}
+  - {id: playwright, description: Browser automation and UI validation}
+  - {id: postgres, description: PostgreSQL schema and query work}
+  - {id: prometheus, description: Prometheus metrics and PromQL}
+  - {id: sequential-thinking, description: Structured reasoning decomposition}
+  - {id: serena, description: Symbol-aware semantic code operations}
+  - {id: store_etl_ops, description: Store ETL operational diagnostics}
+  - {id: tempo, description: Tempo distributed trace queries}
+  - {id: trino, description: Trino catalog and query work}

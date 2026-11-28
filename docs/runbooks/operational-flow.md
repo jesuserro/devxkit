@@ -1,0 +1,46 @@
+# Current multi-agent operating workflow
+
+Current workflow for the public DevXKit release. Authority: repository `AGENTS.md`.
+Portable worker procedure: `devxkit skills show devxkit-agent-flow`.
+
+## Director
+
+ChatGPT directs through Desktop Commander or authorized native tools. Select
+Codex, Claude Code, OpenCode Go or Cursor CLI by task complexity, available
+quota and existing assignments. Do not infer model quota from process state.
+Do not open Cursor IDE without an explicit request. No paid fallback.
+Use one writer in an isolated worktree; parallel tasks must not share it.
+Record issue/scope, base SHA, branch, worktree and agent assignment.
+
+## Worker
+
+Read repository instructions and validate workspace identity. Implement only
+assigned scope; use native tests from `.project.toml` or the project contract.
+Return exact HEAD, diff, test counts, skips, failures and limitations. The
+Director may relay to a different available worker after verifying the prior
+writer stopped. Do not require a fixed agent or protocol.
+
+## Observe
+
+Use `devxkit agent status` and `devxkit agent tail ... --help`. RUNNING means process
+presence, not productive activity. Claude/OpenCode tail is historical only.
+For an explicitly captured OpenCode JSONL log, inspect event metadata with:
+
+```bash
+tail -n 20 -F "$LOG" | jq --unbuffered -r '
+  if .type == "tool_use" then "[TOOL] \(.part.tool) — \(.part.state.status)"
+  elif .type == "step_finish" then "[STEP] \(.part.reason)"
+  elif .type == "step_start" then "[STEP] started"
+  elif .type == "error" then "[ERROR] inspect safely"
+  else empty end'
+```
+
+Stop observation with Ctrl+C; it does not stop the implementer. A stop event
+alone is not PASS. Confirm process exit, actual result and Git/test evidence.
+Never print raw tool payloads or credentials.
+
+## Publish
+
+Follow [final gate](final-gate.md). DIL, PKC, callback markers, Delivery Pack
+and Herdr bridge are not prerequisites. DIL interfaces retained for historical
+compatibility are frozen; see [historical reference](../legacy-dil.md).

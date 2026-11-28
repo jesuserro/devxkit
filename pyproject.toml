@@ -1,0 +1,70 @@
+[project]
+name = "devxkit"
+version = "0.9.15"
+description = "Governed project operations CLI"
+authors = [{name = "Jesús Erro"}]
+maintainers = [{name = "Jesús Erro"}]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "psycopg[binary]>=3.2,<4",
+    "PyYAML>=6,<7",
+    "typer>=0.12,<1",
+]
+
+[project.scripts]
+devxkit = "devxkit.main:app"
+# Temporary executable alias only; the implementation and Python namespace are devxkit.
+devx = "devxkit.main:app"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "jsonschema>=4.23,<5",
+    "pytest==9.1.1",
+    "ruff==0.17.6",
+    "ty==0.0.107",
+]
+
+[tool.uv]
+required-version = ">=0.13.7,<0.14.0"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: requires an explicitly configured external test service",
+    "e2e: optional end-to-end checks (set DEVXKIT_PLAYWRIGHT_E2E=1 for Playwright Docker)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4", "ARG", "PTH", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# Verbatim port of fd-level os APIs (O_NOFOLLOW, pread, realpath containment).
+"src/devxkit/agent/observability.py" = ["PTH"]
+"tests/test_agent_observability.py" = ["PTH"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"
+
+[tool.ty.src]
+include = ["src"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/devxkit/context/schemas/context.schema.v1.json" = "devxkit/context/schemas/context.schema.v1.json"
+"src/devxkit/agent/schemas/capabilities.schema.v1.json" = "devxkit/agent/schemas/capabilities.schema.v1.json"
+"src/devxkit/agent/assets/templates/pr-body.md" = "devxkit/agent/assets/templates/pr-body.md"
+"src/devxkit/agent/assets/templates/builder-prompt.md" = "devxkit/agent/assets/templates/builder-prompt.md"
+"src/devxkit/agent/assets/templates/ops-prompt.md" = "devxkit/agent/assets/templates/ops-prompt.md"
+"integrations/herdr/jesuserro-cockpit" = "devxkit/assets/herdr/jesuserro-cockpit"

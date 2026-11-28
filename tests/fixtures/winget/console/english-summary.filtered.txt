@@ -1,0 +1,4 @@
+Name             Id              Version Available Source
+---------------------------------------------------------
+Pandoc           John.Pandoc     1.0     2.0       winget
+2 upgrades available.

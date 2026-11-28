@@ -1,0 +1,21 @@
+# Optional devxkit Make convenience — not required for adoption.
+#
+# Primary usage from any project repo:
+#   devxkit project doctor
+#   devxkit context build
+#   devxkit db snapshot
+#
+# Paste these targets only if you want Make aliases:
+
+DEVXKIT ?= devxkit
+
+.PHONY: agent-context db-snapshot devxkit-doctor
+
+agent-context:
+	$(DEVXKIT) context build
+
+db-snapshot:
+	$(DEVXKIT) db snapshot
+
+devxkit-doctor:
+	$(DEVXKIT) project doctor

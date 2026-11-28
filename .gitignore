@@ -1,0 +1,11 @@
+.agent-runs/
+.agents/context/
+.pytest_cache/
+.ruff_cache/
+.venv/
+__pycache__/
+*.py[cod]
+dist/
+build/
+*.egg-info/
+.serena/project.local.yml

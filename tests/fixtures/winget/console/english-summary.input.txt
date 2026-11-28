@@ -1,0 +1,13 @@
+-
+\
+|
+/
+▒▒▒▒▒▒▒▒▒▒
+██████████ 40%
+50%
+10 MB / 20 MB
+=====
+Name             Id              Version Available Source
+---------------------------------------------------------
+Pandoc           John.Pandoc     1.0     2.0       winget
+2 upgrades available.

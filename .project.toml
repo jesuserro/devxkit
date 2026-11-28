@@ -1,0 +1,23 @@
+# Standalone DevXKit repository contract. This is not Python packaging metadata.
+
+[project]
+name = "devxkit"
+type = "python"
+
+[context]
+output_dir = ".agents/context"
+
+[devxkit.agent]
+base_branch = "main"
+runs_dir = ".agent-runs"
+branch_prefix = "feature"
+merge_policy = "squash"
+
+[devxkit.agent.validation]
+commands = [
+  "uv lock --check",
+  "uv run --locked ruff format --check .",
+  "uv run --locked ruff check .",
+  "uv run --locked ty check",
+  "uv run --locked pytest",
+]

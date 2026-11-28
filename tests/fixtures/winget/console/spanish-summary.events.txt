@@ -1,0 +1,9 @@
+Actualizando todos los orígenes...
+Encontrado Pandoc [JohnMacFarlane.Pandoc]
+Descargando https://example.invalid/pandoc.msi
+El hash del instalador se verificó correctamente
+Iniciando instalación...
+Código de salida del instalador: 1603
+Encontrado Cursor [Anysphere.Cursor]
+Successfully installed
+3 actualizaciones disponibles.

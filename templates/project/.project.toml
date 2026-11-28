@@ -1,0 +1,194 @@
+# Project operations contract for the user's dotfiles/devxkit tooling.
+# This is not Python packaging configuration.
+# Python/uv configuration belongs in pyproject.toml.
+# Do not store secrets, DSNs, passwords, or tokens here.
+
+[project]
+name = "example-project"
+# Optional hint for context pack summaries (python, data, etc.).
+type = "python"
+
+# ---------------------------------------------------------------------------
+# Optional database documentation (PostgreSQL read-only snapshot)
+# Omit the entire [db] table if you do not use `devxkit db snapshot`.
+# ---------------------------------------------------------------------------
+[db]
+engine = "postgresql"
+# Name of the environment variable that holds the DSN (value must NOT appear here).
+url_env = "DATABASE_URL"
+schemas = ["public"]
+exclude_schemas = ["pg_catalog", "information_schema"]
+# Versionable DB docs when you explicitly run `devxkit db snapshot`.
+docs_output_dir = "docs/db"
+
+[db.snapshot.outputs]
+# Set issues = false to omit issues.md from docs/db/ output.
+issues = true
+
+# ---------------------------------------------------------------------------
+# Optional agent context pack (static inspection; no code execution)
+# ---------------------------------------------------------------------------
+[context]
+output_dir = ".agents/context"
+include_structure = true
+include_db = true
+include_python = true
+include_tests = true
+include_make = true
+include_config = true
+include_fastapi = true
+include_docker = true
+
+[context.structure]
+max_depth = 4
+max_entries = 800
+# collapsed_dirs defaults to [".agents/skills"] in devxkit (directory shown, contents omitted)
+exclude = [
+  ".git",
+  ".venv",
+  "__pycache__",
+  "node_modules",
+  ".agents/context",
+]
+
+# Optional explicit command declarations for agents (validated statically; never executed).
+# [commands]
+# safe = [
+#   "make test-ci",
+#   "ruff check .",
+# ]
+# human_only = [
+#   "make install",
+# ]
+# notes = [
+#   "Run tests before opening a PR.",
+# ]
+
+# ---------------------------------------------------------------------------
+# Optional devxkit agent slice settings (issue-backed implementation flow)
+# Omit the entire [devxkit.agent] table to use embedded defaults (base_branch=main).
+# Declare [devxkit.agent] only when you need a non-default base or other overrides.
+# ---------------------------------------------------------------------------
+# [devxkit.agent]
+# base_branch = "main"
+# runs_dir = ".agent-runs"
+# branch_prefix = "feature"
+# merge_policy = "squash"
+#
+# [devxkit.agent.labels]
+# issue = ["agent:slice", "agent:ready-for-prepare", "slice:vertical"]
+#
+# [devxkit.agent.github.issue]
+# assignees = ["your-github-login"]
+# labels = ["type:feature", "area:devxkit-agent", "workflow:agent", "priority:normal"]
+# milestone = "Milestone title"
+#
+# [devxkit.agent.github.pr]
+# assignees = ["your-github-login"]
+# labels = ["type:feature", "area:devxkit-agent", "workflow:agent"]
+# milestone = "Milestone title"
+#
+# [devxkit.agent.github.project]
+# owner = "your-github-login-or-org"
+# title = "Project title"
+# number = 1
+#
+# [devxkit.agent.github.labels]
+# create_missing = true
+#
+# [devxkit.agent.github.labels.catalog.type_feature]
+# name = "type:feature"
+# color = "1D76DB"
+# description = "New functionality or user-visible capability"
+#
+# [devxkit.agent.github.labels.catalog.area_devxkit_agent]
+# name = "area:devxkit-agent"
+# color = "5319E7"
+# description = "devxkit agent workflow, CLI, automation, or metadata"
+#
+# [devxkit.agent.github.labels.catalog.workflow_agent]
+# name = "workflow:agent"
+# color = "0E8A16"
+# description = "Agentic workflow orchestration"
+#
+# [devxkit.agent.github.labels.catalog.priority_normal]
+# name = "priority:normal"
+# color = "C2E0C6"
+# description = "Normal priority"
+#
+# Explicit validation contract for `devxkit agent validate` (authoritative).
+# `devxkit agent doctor` statically checks simple `make <target>` entries against the
+# Makefile without executing them. Other command forms are not statically verified.
+# Context may hint package.json scripts separately; hints never replace this list.
+# [devxkit.agent.validation]
+# commands = [
+#   "make test-ci",
+# ]
+#
+# [devxkit.agent.templates]
+# pr_body = "ai/assets/templates/pr-body.md"
+# builder_prompt = "ai/assets/templates/builder-prompt.md"
+# ops_prompt = "ai/assets/templates/ops-prompt.md"
+#
+# [devxkit.agent.run]
+# default_backend = "codex"
+# fallback_backends = ["cursor"]
+# auto_switch = false
+# timeout_seconds = 900
+#
+# [devxkit.agent.cost]
+# require_explicit_backend = true
+# require_confirm_for_real_run = true
+# require_confirmation_for_api_key_backends = true
+# max_prompt_bytes = 120000
+# warn_prompt_bytes = 60000
+# allow_auto_switch = false
+#
+# [devxkit.skills]
+# paths = [".agents/skills-extra"]
+# enabled = [
+#   "devxkit-agent-flow",
+#   "devxkit-safe-stash",
+# ]
+#
+# [devxkit.agent.backends.codex]
+# enabled = true
+# role = "build"
+# command = "codex"
+# args = ["exec", "-s", "workspace-write", "--json"]
+# prompt_mode = "stdin"
+# prompt_file = "builder-prompt.md"
+# logs_dir = "logs/codex"
+#
+# [devxkit.agent.backends.cursor]
+# enabled = true
+# role = "build"
+# command = "cursor-agent"
+# args = ["-p", "--output-format", "json"]
+# prompt_mode = "arg"
+# prompt_file = "builder-prompt.md"
+# logs_dir = "logs/cursor"
+# api_key_env = "CURSOR_API_KEY"
+# cost_profile = "high"
+# manual_only = true
+# real_execution_enabled = false
+#
+# [devxkit.agent.backends.opencode]
+# enabled = true
+# role = "build"
+# command = "opencode"
+# args = ["run", "--format", "json", "--print-logs", "--agent", "build"]
+# prompt_mode = "file"
+# prompt_file = "builder-prompt.md"
+# logs_dir = "logs/opencode"
+#
+# [devxkit.agent.backends.big_pickle]
+# enabled = false
+# role = "ops"
+# command = "opencode"
+# args = ["run", "--format", "json", "--print-logs", "--agent", "ops", "--model", "opencode/big-pickle"]
+# prompt_mode = "file"
+# prompt_file = "ops-prompt.md"
+# logs_dir = "logs/big-pickle"
+# allow_code_changes = false
+# allow_merge = false

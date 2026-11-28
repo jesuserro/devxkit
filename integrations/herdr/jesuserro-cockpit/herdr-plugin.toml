@@ -1,0 +1,30 @@
+# DevXKit-owned Herdr cockpit plugin (plugin contract v1).
+# Source of truth: this repo. Link with:
+#   herdr plugin link <repo>/integrations/herdr/jesuserro-cockpit --enabled
+#
+# Herdr-generated integrations/hooks (Codex, Cursor, etc.) remain Herdr-owned
+# and must NOT be copied into DevXKit.
+
+id = "jesuserro.cockpit"
+name = "Jesús Erro Cockpit"
+version = "0.3.0"
+min_herdr_version = "0.9.1"
+description = "DevXKit-owned Herdr cockpit: Desktop Commander tab + historical DIL bridge pane."
+platforms = ["linux"]
+
+# Legacy DIL bridge autostart is intentionally not registered. Issue 2 retired
+# DevXKit-owned orchestration; Herdr owns its official integration hooks.
+
+[[panes]]
+id = "desktop-commander"
+title = "🟢 DC"
+placement = "tab"
+# Wrapper renames the enclosing tab (HERDR_TAB_ID) then execs DC Remote.
+command = ["bash", "bin/desktop-commander-tab.sh"]
+
+[[panes]]
+id = "dil-bridge"
+title = "🌉 DIL"
+placement = "tab"
+# Resident bridge: consumes .agent-runs/*/dispatch/herdr/request.json inside HERDR_ENV=1.
+command = ["bash", "bin/dil-bridge.sh"]

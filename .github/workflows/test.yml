@@ -1,0 +1,154 @@
+---
+name: test
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+
+      - name: Sync locked dependencies
+        run: uv sync --locked
+
+      - name: Report toolchain versions
+        run: |
+          echo "::group::toolchain versions"
+          uv --version
+          python --version
+          uv run --locked ruff --version
+          uv run --locked ty --version
+          uv run --locked pytest --version
+          echo "::endgroup::"
+
+      - name: Validate standalone DevXKit
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          uv lock --check
+          echo "lock-check $(($(date +%s) - start))s"
+          start=$(date +%s)
+          uv run --locked ruff format --check .
+          echo "format-check $(($(date +%s) - start))s"
+          start=$(date +%s)
+          uv run --locked ruff check .
+          echo "ruff-check $(($(date +%s) - start))s"
+          start=$(date +%s)
+          uv run --locked ty check
+          echo "ty-check $(($(date +%s) - start))s"
+          start=$(date +%s)
+          uv run --locked pytest
+          echo "pytest $(($(date +%s) - start))s"
+
+  wheel-smoke:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+
+      - name: Build wheel
+        run: uv build --wheel
+
+      - name: Smoke install in clean HOME
+        run: |
+          set -euo pipefail
+          clean_home=$(mktemp -d)
+          trap 'rm -rf -- "$clean_home"' EXIT
+          uv export --locked --no-dev --no-emit-project --no-hashes -o "$clean_home/constraints.txt"
+          uv venv --python "$(command -v python)" "$clean_home/venv"
+          uv pip install --python "$clean_home/venv/bin/python" --constraint "$clean_home/constraints.txt" ./dist/devxkit-*.whl
+          env -i bash tests/standalone/clean_home_check.sh "$clean_home"
+
+  main-sentinel:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact main SHA
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+
+      - name: Report toolchain versions
+        run: |
+          echo "::group::toolchain versions"
+          uv --version
+          uv run --locked devxkit --version
+          uv run --locked ruff --version
+          uv run --locked ty --version
+          echo "::endgroup::"
+
+      - name: Verify current DevXKit sentinel contracts
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          uv lock --check
+          echo "lock-check $(($(date +%s) - start))s"
+          start=$(date +%s)
+          uv run --locked devxkit --version
+          echo "devxkit-version $(($(date +%s) - start))s"
+          start=$(date +%s)
+          uv run --locked pytest -q \
+            tests/test_ci_workflows.py tests/test_catalog.py \
+            tests/test_tools_status.py tests/test_agent_capabilities.py
+          echo "sentinel-pytest $(($(date +%s) - start))s"

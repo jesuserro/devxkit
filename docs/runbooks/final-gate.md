@@ -1,0 +1,20 @@
+# Final gate
+
+Current workflow for the public DevXKit release. Applies to a task authorized for integration.
+
+1. Review the exact implementation HEAD and diff; resolve failures (do not
+   deselect tests to manufacture PASS). Run the repository canonical commands.
+2. Push the reviewed branch and open an ordinary PR. GitHub Actions starts
+   automatically; no comment, callback, delivery marker or manual dispatch.
+3. Verify current PR HEAD, base and all applicable jobs, including wheel smoke.
+   Missing or skipped required jobs are not PASS. Do not merge a changed HEAD
+   using stale evidence. Use `gh pr view`, `gh pr checks` and `gh run view`.
+4. Merge after green CI when authorized. Verify the exact merged main sentinel.
+5. Publish the intended version/tag/release only when required. Recheck release
+   identity and sync main; do not activate workstation tooling as a side effect.
+6. Close completed issues and applicable milestones, remove only integrated
+   task branches/worktrees after checking ownership and cleanliness, and report
+   evidence, limitations and residual work. Stop at the agreed checkpoint.
+
+DevXKit CI: full locked native validation and wheel smoke on PR; lightweight
+sentinel on main. Historical DIL wakeup was removed, not replaced with a no-op.

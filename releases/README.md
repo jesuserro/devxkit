@@ -1,0 +1,11 @@
+# Release notes
+
+[DevXKit 0.9.15](v0.9.15.md) is the first public version at
+[`jesuserro/devxkit`](https://github.com/jesuserro/devxkit).
+
+Notes for 0.9.0–0.9.14 describe private DevX development milestones and retain
+historical command names and validation results where useful. Their version
+numbers do not imply public tags, packages, CI runs or releases in this
+repository. Private forge references are not public issue or PR identifiers.
+For current commands and migration guidance, use the [README](../README.md)
+and [migration guide](../docs/devxkit-migration.md).

@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devxkit.local/schemas/capabilities.schema.v1.json",
+  "title": "devxkit agent capabilities catalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "generator", "mcps", "cli", "skills", "policies"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "generator": {"const": "devxkit agent capabilities"},
+    "mcps": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/mcp"}
+    },
+    "cli": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/cli"}
+    },
+    "skills": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/skill"}
+    },
+    "policies": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["releases"],
+      "properties": {
+        "releases": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["summary"],
+          "properties": {
+            "summary": {"type": "string", "minLength": 1}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "status": {
+      "type": "string",
+      "enum": ["ready", "warn", "missing", "unknown"]
+    },
+    "availability": {
+      "type": "string",
+      "enum": ["declared", "configured", "discovered", "verified"]
+    },
+    "string_list": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "mcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "use_when", "not_for"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "status": {"$ref": "#/$defs/status"},
+        "availability": {"$ref": "#/$defs/availability"},
+        "use_when": {"$ref": "#/$defs/string_list"},
+        "not_for": {"$ref": "#/$defs/string_list"}
+      }
+    },
+    "cli": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "command", "status", "use_when", "not_for"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "command": {"type": "string", "minLength": 1},
+        "status": {"$ref": "#/$defs/status"},
+        "availability": {"$ref": "#/$defs/availability"},
+        "legacy": {"type": "boolean"},
+        "use_when": {"$ref": "#/$defs/string_list"},
+        "not_for": {"$ref": "#/$defs/string_list"}
+      }
+    },
+    "skill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "source", "status"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "source": {
+          "type": "string",
+          "enum": ["config", "local", "legacy_local", "global"]
+        },
+        "status": {"$ref": "#/$defs/status"},
+        "availability": {"$ref": "#/$defs/availability"}
+      }
+    }
+  }
+}

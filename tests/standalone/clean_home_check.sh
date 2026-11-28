@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# Clean-HOME standalone validation of an installed DevXKit wheel (no Dotfiles).
+#
+# Usage: build the wheel and install it into VDIR/venv, then run:
+#   env -i bash clean_home_check.sh VDIR
+#
+# Safety: all state lives in a new private `mktemp -d VDIR/clean-home.XXXXXX`
+# directory. Nothing outside it is created, modified or deleted, and the
+# script never deletes anything (evidence is kept for inspection). GitNexus is
+# simulated by a fake binary on PATH (native `status` and `analyze`, metadata
+# with repoPath); no real index, registry or process is touched.
+set -u
+
+V="${1:-}"
+if [[ -z "$V" || ! -d "$V" || ! -x "$V/venv/bin/devxkit" ]]; then
+	echo "usage: clean_home_check.sh VDIR   (VDIR/venv/bin/devxkit must exist)" >&2
+	exit 2
+fi
+V="$(cd "$V" && pwd -P)"
+project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+expected_version="$("$V/venv/bin/python" -I -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["project"]["version"])' "$project_root/pyproject.toml")" || exit 2
+RUN="$(mktemp -d "$V/clean-home.XXXXXX")" || {
+	echo "ERROR: cannot create private run directory under $V" >&2
+	exit 2
+}
+H="$RUN/home"
+W="$RUN/work"
+mkdir "$H" "$W" "$W/proc" "$W/bin"
+export HOME="$H" PATH="$V/venv/bin:$W/bin:/usr/bin:/bin" LANG=C.UTF-8
+unset DEVXKIT_DOTFILES_ROOT DEVX_DOTFILES_ROOT DOTFILES_ROOT DEVXKIT_REPOS_FILE DEVX_REPOS_FILE
+unset XDG_CONFIG_HOME CODEX_HOME CLAUDE_CONFIG_DIR
+# A synthetic consumer contract prevents the source checkout from becoming an
+# accidental ancestor authority when validation scratch space is inside it.
+printf '[project]\nname = "wheel-consumer"\n' >"$W/.project.toml"
+cd "$W" || exit 2
+
+pass=0
+fail=0
+LAST=""
+check() { # name expected_exit cmd...
+	local name="$1" want="$2" out rc
+	shift 2
+	out="$("$@" 2>&1)"
+	rc=$?
+	if [[ "$rc" == "$want" ]]; then
+		pass=$((pass + 1))
+		printf 'PASS  %-50s exit=%s\n' "$name" "$rc"
+	else
+		fail=$((fail + 1))
+		printf 'FAIL  %-50s exit=%s want=%s\n%s\n' "$name" "$rc" "$want" "$out"
+	fi
+	LAST="$out"
+}
+expect() {
+	if [[ "$LAST" == *"$1"* ]]; then
+		pass=$((pass + 1))
+		printf 'PASS    contains: %s\n' "$1"
+	else
+		fail=$((fail + 1))
+		printf 'FAIL    missing: %s\n%s\n' "$1" "$LAST"
+	fi
+}
+reject() {
+	if [[ "$LAST" != *"$1"* ]]; then
+		pass=$((pass + 1))
+		printf 'PASS    excludes: %s\n' "$1"
+	else
+		fail=$((fail + 1))
+		printf 'FAIL    unexpected: %s\n' "$1"
+	fi
+}
+outcome() { # repo expected (from LAST JSON)
+	local got
+	got="$(printf '%s' "$LAST" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print({r["name"]: r["outcome"] for r in d["repos"]}.get(sys.argv[1]))' "$1" 2>/dev/null)"
+	if [[ "$got" == "$2" ]]; then
+		pass=$((pass + 1))
+		printf 'PASS    %-10s %s\n' "$1" "$2"
+	else
+		fail=$((fail + 1))
+		printf 'FAIL    %-10s got=%s want=%s\n' "$1" "$got" "$2"
+	fi
+}
+
+echo "INFO  run directory: $RUN"
+[[ ! -e "$H/dotfiles" ]] && echo "INFO  no ~/dotfiles in clean HOME"
+before="$(cd "$H" && find . | sort)"
+
+check "devxkit --version" 0 devxkit --version
+expect "devxkit $expected_version"
+check "temporary executable alias" 0 devx --version
+expect "devxkit $expected_version"
+check "one installed Python implementation" 0 "$V/venv/bin/python" -I -c 'import importlib.util,sys; from pathlib import Path; import devxkit; assert importlib.util.find_spec("devx") is None; assert Path(devxkit.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())'
+check "devxkit agent capabilities --json" 0 devxkit agent capabilities --json
+check "devxkit skills list" 0 devxkit skills list
+check "devxkit skills show devxkit-agent-flow" 0 devxkit skills show devxkit-agent-flow
+expect "Agent selection and relevo"
+check "devxkit catalog json" 0 devxkit catalog json
+expect '"generator": "devxkit catalog"'
+check "devxkit catalog export html" 0 devxkit catalog export "$W/devxkit-catalog.html"
+[[ -f "$W/devxkit-catalog.html" ]] && { pass=$((pass + 1)); echo "PASS    catalog html written"; } ||
+	{ fail=$((fail + 1)); echo "FAIL    catalog html missing"; }
+check "devxkit tools status (project-first)" 0 devxkit tools status
+check "devxkit agent inventory (project-first)" 0 devxkit agent inventory --json
+check "devxkit gitnexus --help lists refresh" 0 devxkit gitnexus --help
+expect "refresh"
+check "gitnexus status --all without inventory" 2 devxkit gitnexus status --all
+expect "never discovered"
+check "gitnexus refresh without scope" 2 devxkit gitnexus refresh
+
+# --- simulated GitNexus (native status + analyze writing repoPath) ----------
+cat >"$W/bin/gitnexus" <<'GNX'
+#!/usr/bin/env bash
+case "$1" in
+status)
+	[[ -f .gitnexus/status-fail ]] && exit 1
+	if [[ -f .gitnexus/runner-stale ]]; then echo 'Status: stale'; else echo 'Status: up-to-date'; fi
+	;;
+analyze)
+	[[ -f .gitnexus/hang ]] && { sleep 60 & wait; }
+	rm -f .gitnexus/runner-stale
+	printf '{"repoPath":"%s","lastCommit":"%s","branch":"%s"}' "$(pwd -P)" \
+		"$(git rev-parse HEAD)" "$(git branch --show-current)" >.gitnexus/meta.json
+	echo "Repository indexed successfully"
+	;;
+*) exit 9 ;;
+esac
+GNX
+chmod +x "$W/bin/gitnexus"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$W/lsof"
+chmod +x "$W/lsof"
+export GNX_PROC_ROOT="$W/proc" GNX_LSOF_BIN="$W/lsof"
+
+g() { git -C "$1" -c user.name=t -c user.email=test@example.invalid "${@:2}"; }
+mkrepo() { # name [meta repoPath override]
+	local r="$W/$1"
+	mkdir "$r"
+	g "$r" init -q -b main
+	echo ".gitnexus/" >"$r/.gitignore"
+	g "$r" add .gitignore
+	g "$r" commit -q -m init
+	mkdir "$r/.gitnexus"
+	: >"$r/.gitnexus/lbug"
+	printf '{"repoPath":"%s","lastCommit":"%s","branch":"main"}' "${2:-$(cd "$r" && pwd -P)}" \
+		"$(g "$r" rev-parse HEAD)" >"$r/.gitnexus/meta.json"
+}
+for r in alpha beta gamma delta eta zeta theta; do mkrepo "$r"; done
+mkrepo epsilon "$W/copied-elsewhere"
+g "$W/alpha" commit -q --allow-empty -m drift # STALE_VS_HEAD
+g "$W/beta" commit -q --allow-empty -m drift
+: >"$W/beta/.gitnexus/lbug.lock"             # stale-lock candidate
+: >"$W/gamma/.gitnexus/runner-stale"         # commit-current, RUNNER_DRIFT
+: >"$W/eta/.gitnexus/status-fail"            # native status failure
+g "$W/zeta" commit -q --allow-empty -m drift # upstream behind
+g "$W/zeta" update-ref refs/remotes/origin/main HEAD~1
+g "$W/theta" commit -q --allow-empty -m drift
+: >"$W/theta/.gitnexus/hang"
+{
+	echo "schema_version = 1"
+	for r in alpha beta gamma delta epsilon eta; do printf '[[repos]]\nname = "%s"\npath = "%s"\n' "$r" "$r"; done
+	printf '[[repos]]\nname = "zeta"\npath = "zeta"\nbranch = "main"\nupstream = "origin/main"\n'
+} >"$W/repos.toml"
+printf 'schema_version = 1\n[[repos]]\nname = "theta"\npath = "theta"\n' >"$W/hang.toml"
+
+check "status --all --json (packaged preflight)" 0 devxkit gitnexus status --all --json --inventory "$W/repos.toml"
+expect '"preflight": "sidecar"'
+outcome epsilon CURRENT # legacy read-only status does not judge repoPath
+
+check "refresh --all --dry-run (no analyze)" 3 devxkit gitnexus refresh --all --dry-run --json --inventory "$W/repos.toml"
+outcome alpha WOULD_REFRESH
+outcome beta STALE_LOCK
+outcome gamma WOULD_REFRESH
+expect '"drift": "RUNNER_DRIFT"'
+outcome delta FRESH
+outcome epsilon REFUSED_REPO_PATH
+outcome eta UNKNOWN
+outcome zeta REFUSED_UPSTREAM
+[[ -f "$W/gamma/.gitnexus/runner-stale" ]] && { pass=$((pass + 1)); echo "PASS    dry run did not analyze"; } ||
+	{ fail=$((fail + 1)); echo "FAIL    dry run analyzed"; }
+
+check "refresh --all (packaged analyzer)" 3 devxkit gitnexus refresh --all --json --inventory "$W/repos.toml"
+outcome alpha REFRESHED
+outcome gamma REFRESHED
+outcome delta FRESH
+outcome beta STALE_LOCK
+expect "No process was signalled"
+[[ -e "$W/beta/.gitnexus/lbug.lock" ]] && { pass=$((pass + 1)); echo "PASS    stale lock left in place"; } ||
+	{ fail=$((fail + 1)); echo "FAIL    lock removed"; }
+
+g "$W/zeta" update-ref refs/remotes/origin/main HEAD
+check "refresh --repo zeta after local upstream alignment" 0 devxkit gitnexus refresh --repo zeta --json --inventory "$W/repos.toml"
+outcome zeta REFRESHED
+
+check "refresh timeout bounds own analyzer group" 1 devxkit gitnexus refresh --repo theta --timeout 1 --json --inventory "$W/hang.toml"
+outcome theta REFRESH_FAILED
+expect '"SIGTERM"'
+expect "only the analyzer process group(s) started by this command"
+
+g "$W/alpha" commit -q --allow-empty -m pending
+printf 'reason=lock-active\ncommand=gnx-analyze-here --skip-agents-md\n' >"$W/alpha/.git/gitnexus-refresh-pending"
+check "refresh-pending (free index)" 0 bash -c "cd '$W/alpha' && devxkit gitnexus refresh-pending"
+expect "Pending marker cleared."
+check "mcp-dedupe (no kill suggestion)" 0 bash -c "cd '$W/alpha' && devxkit gitnexus mcp-dedupe"
+reject "kill "
+unset GNX_PROC_ROOT GNX_LSOF_BIN
+
+check "agent status --json (real /proc)" 0 devxkit agent status --json
+expect '"process_inspection": "available"'
+check "agent tail codex --latest (no sessions)" 3 devxkit agent tail codex --latest --codex-home "$W/codex" --cwd "$W/alpha"
+check "agent tail cursor fails closed" 2 devxkit agent tail cursor --latest
+check "dotfiles group needs explicit checkout" 1 devxkit dotfiles doctor
+expect "required script not found"
+
+after="$(cd "$H" && find . | sort)"
+if [[ "$before" == "$after" ]]; then
+	pass=$((pass + 1))
+	echo "PASS  clean HOME unchanged by all commands"
+else
+	fail=$((fail + 1))
+	echo "FAIL  HOME changed:"
+	diff <(echo "$before") <(echo "$after")
+fi
+echo "INFO  evidence kept in $RUN (nothing was deleted)"
+echo "RESULT pass=$pass fail=$fail"
+[[ "$fail" == 0 ]]

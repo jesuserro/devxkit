@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devxkit.local/schemas/context.schema.v1.json",
+  "title": "devxkit context pack manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generator",
+    "output_dir",
+    "files",
+    "features",
+    "checksums"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "generator": {
+      "const": "devxkit context build"
+    },
+    "output_dir": {
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "pattern": "^/"
+      },
+      "pattern": "^(?!.*\\.\\.).+$"
+    },
+    "files": {
+      "type": "array",
+      "minItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "allOf": [
+        {
+          "contains": {
+            "const": "context.json"
+          }
+        },
+        {
+          "contains": {
+            "const": "README.md"
+          }
+        },
+        {
+          "contains": {
+            "const": "agent.md"
+          }
+        },
+        {
+          "contains": {
+            "const": "commands.md"
+          }
+        }
+      ]
+    },
+    "features": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[a-z0-9_]+$"
+      }
+    },
+    "checksums": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1,
+        "not": {
+          "const": "context.json"
+        }
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^sha256:[a-f0-9]{64}$"
+      }
+    }
+  }
+}
