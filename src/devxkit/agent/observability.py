@@ -378,13 +378,19 @@ def build_status(procfs: ProcFS, now: float) -> dict:
         "state_semantics": "RUNNING = process present with this pid+starttime; "
         "UNKNOWN = present but not provably running. "
         "Silence or idleness is never reported as waiting.",
+        "provenance": {
+            "source": str(procfs.root),
+            "identity_method": "pid+starttime_ticks from /proc/PID/stat",
+            "classification": "executable basename and interpreter argv; no env/secret inspection",
+        },
         "agents": agents,
     }
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     now = args.now if args.now is not None else time.time()
-    data = build_status(ProcFS(args.proc_root), now)
+    procfs = ProcFS(args.proc_root)
+    data = build_status(procfs, now)
     unavailable = data["process_inspection"] != "available"
     if args.json:
         print(json.dumps(data, indent=2, sort_keys=True))
@@ -395,9 +401,21 @@ def cmd_status(args: argparse.Namespace) -> int:
             "agents cannot be listed on this platform",
             file=sys.stderr,
         )
+        if args.diagnose:
+            print(
+                "Diagnosis: /proc is not readable or does not exist; "
+                "this tool supports Linux-style /proc only.",
+                file=sys.stderr,
+            )
         return EXIT_UNRESOLVED
     if not data["agents"]:
         print("No agent processes found for the current user.")
+        if args.diagnose:
+            print(
+                "Diagnosis: process table is readable but no codex/claude/cursor/opencode "
+                "process matched. Agents may be closed, running as another user, or using a "
+                "wrapper that hides the executable name."
+            )
         return EXIT_OK
     print(f"{'AGENT':<13} {'PID':>7} {'START':>9} {'DURATION':>9} {'STATE':<8} {'PROJECT':<22} CWD")
     for a in data["agents"]:
@@ -410,6 +428,13 @@ def cmd_status(args: argparse.Namespace) -> int:
         "\nIdentity is pid+start ticks. RUNNING does not mean busy or waiting; "
         "no exit codes are inferred."
     )
+    unknowns = [a for a in data["agents"] if a["state"] == "UNKNOWN"]
+    if unknowns and args.diagnose:
+        print(
+            f"Diagnosis: {len(unknowns)} process(es) are in UNKNOWN state; "
+            "their /proc/PID/stat could not be read as RUNNING. They may be traced, "
+            "stopped, or in a kernel state that does not report R/S/D/I."
+        )
     return EXIT_OK
 
 
@@ -725,7 +750,8 @@ def resolve(args: argparse.Namespace, sessions: list[Session], procfs: ProcFS) -
     if not live:
         note(
             "no live Codex session bound to this project (exact open-file evidence required; "
-            "Codex may append and close the file). Try --latest --follow-log"
+            "Codex may append and close the file). "
+            "Try: devxkit agent tail codex --latest --follow-log"
         )
     else:
         note(
@@ -1171,6 +1197,11 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         "Read-only; no model, no signals.",
     )
     st.add_argument("--json", action="store_true", help="machine-readable output")
+    st.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="print actionable diagnostics when no agents are found or states are unknown",
+    )
     st.add_argument("--proc-root", default="/proc", help=argparse.SUPPRESS)
     st.add_argument("--now", type=float, default=None, help=argparse.SUPPRESS)
     tl = sub.add_parser(

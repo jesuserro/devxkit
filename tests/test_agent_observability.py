@@ -226,6 +226,34 @@ def test_status_without_process_table_is_explicitly_unavailable(fx):
     )
 
 
+def test_status_json_includes_provenance_contract(fx):
+    repo = fx.repo("proj")
+    fx.process(100, "/bin/codex", repo)
+    r = run_cli(fx, "status", "--json", "--proc-root", str(fx.proc), "--now", str(BTIME + 10))
+    assert r.returncode == 0
+    data = json.loads(r.stdout)
+    assert data["provenance"]["source"] == str(fx.proc)
+    assert "pid+starttime_ticks" in data["provenance"]["identity_method"]
+    assert "no env/secret inspection" in data["provenance"]["classification"]
+
+
+def test_status_diagnose_actionable_when_no_agents(fx):
+    (fx.tmp / "empty").mkdir()
+    r = run_cli(fx, "status", "--proc-root", str(fx.tmp / "empty"), "--diagnose")
+    assert r.returncode == 0
+    assert "No agent processes found" in r.stdout
+    assert "process table is readable but no" in r.stdout
+    assert "--latest --follow-log" not in r.stdout
+
+
+def test_status_diagnose_actionable_when_proc_unavailable(fx):
+    missing = str(fx.tmp / "no-proc")
+    r = run_cli(fx, "status", "--proc-root", missing, "--diagnose")
+    assert r.returncode == obs.EXIT_UNRESOLVED
+    assert "process inspection unavailable" in r.stderr
+    assert "Diagnosis:" in r.stderr
+
+
 # ---------------------------------------------------------------- tail
 
 
