@@ -106,6 +106,34 @@ expect "refresh"
 check "gitnexus status --all without inventory" 2 devxkit gitnexus status --all
 expect "never discovered"
 check "gitnexus refresh without scope" 2 devxkit gitnexus refresh
+check "knowledge sources (project-first)" 0 devxkit knowledge sources
+expect "README.md"
+check "agent status --json provenance" 0 devxkit agent status --json
+expect '"provenance"'
+check "project summary without inventory" 2 devxkit project summary
+expect "repositories are never discovered"
+
+# --- standalone delivery consumer (portable fixture) -------------------------
+mkdir -p "$W/delivery-consumer/releases"
+{
+	echo '[project]'
+	echo 'name = "delivery-consumer"'
+	echo ''
+	echo '[devxkit.agent.validation]'
+	echo 'commands = ["true"]'
+} >"$W/delivery-consumer/.project.toml"
+{
+	echo '[project]'
+	echo 'name = "delivery-consumer"'
+	echo 'version = "0.0.0"'
+} >"$W/delivery-consumer/pyproject.toml"
+echo '# Delivery consumer release notes' >"$W/delivery-consumer/releases/v0.0.0.md"
+git -C "$W/delivery-consumer" init -q -b main
+git -C "$W/delivery-consumer" -c user.name=t -c user.email=test@example.invalid add .
+git -C "$W/delivery-consumer" -c user.name=t -c user.email=test@example.invalid commit -q -m init
+git -C "$W/delivery-consumer" update-ref refs/remotes/origin/main HEAD
+check "delivery status in standalone repo" 0 bash -c 'cd "$0" && devxkit delivery status --json' "$W/delivery-consumer"
+expect '"readiness": "ready"'
 
 # --- simulated GitNexus (native status + analyze writing repoPath) ----------
 cat >"$W/bin/gitnexus" <<'GNX'
@@ -145,6 +173,14 @@ mkrepo() { # name [meta repoPath override]
 }
 for r in alpha beta gamma delta eta zeta theta; do mkrepo "$r"; done
 mkrepo epsilon "$W/copied-elsewhere"
+{
+	echo "schema_version = 1"
+	printf '[[repos]]\nname = "alpha"\npath = "alpha"\n'
+	printf '[[repos]]\nname = "delta"\npath = "delta"\n'
+} >"$W/projects.toml"
+check "project summary over inventory" 0 devxkit project summary --inventory "$W/projects.toml"
+expect "alpha"
+expect "delta"
 g "$W/alpha" commit -q --allow-empty -m drift # STALE_VS_HEAD
 g "$W/beta" commit -q --allow-empty -m drift
 : >"$W/beta/.gitnexus/lbug.lock"             # stale-lock candidate

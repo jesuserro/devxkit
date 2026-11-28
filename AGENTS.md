@@ -13,9 +13,13 @@ lives in `pyproject.toml`.
 |------|---------|
 | Version | `devxkit --version` |
 | Project health | `devxkit project doctor` |
+| Cross-project summary | `devxkit project summary --inventory PATH` |
 | Agent workflow readiness | `devxkit agent doctor` |
+| Agent status/provenance | `devxkit agent status --diagnose` |
 | Workspace identity | `devxkit agent preflight --local-only --json` |
 | Capability catalog | `devxkit agent capabilities --json` |
+| Knowledge sources | `devxkit knowledge sources` |
+| Delivery readiness | `devxkit delivery status` |
 | Skill catalog | `devxkit skills list` |
 | Human/AI HTML catalog | `devxkit catalog export PATH` |
 | Validation gate | Native commands from `.project.toml` |

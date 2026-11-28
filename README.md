@@ -51,10 +51,14 @@ Add a `.project.toml` to a consumer repository. Start from
 
 ```bash
 devxkit project doctor
+devxkit project summary --inventory ~/.config/devxkit/repos.toml
 devxkit context build --dry-run
 devxkit agent inventory
 devxkit agent doctor
 devxkit agent capabilities --json
+devxkit agent status --diagnose
+devxkit knowledge sources
+devxkit delivery status
 devxkit skills list
 devxkit tools status
 devxkit catalog text
@@ -112,6 +116,17 @@ bytes without changing the workstation catalog.
 - `devxkit agent capabilities --json` lists MCP, CLI, skill and policy capabilities.
 - `devxkit catalog export PATH` builds a searchable standalone HTML catalog of
   commands, capabilities, skills and runbooks for humans and AI.
+
+## Intelligence commands
+
+- `devxkit project summary --inventory PATH` — read-only cross-project health
+  summary using the explicit repo inventory contract.
+- `devxkit agent status --diagnose` — agent process evidence with provenance
+  and actionable diagnostics.
+- `devxkit knowledge sources` — deterministic scoped discovery of docs, skills
+  and context sources, with provenance and staleness (no implicit indexing).
+- `devxkit delivery status` — exact-HEAD validation/CI/release readiness;
+  network contact is opt-in via `--ci`.
 
 ## Portable verification contracts
 
