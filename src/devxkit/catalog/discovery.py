@@ -41,6 +41,8 @@ COMMAND_EFFECTS = {
     "devxkit catalog json": ("READ_ONLY",),
     "devxkit catalog export": ("WRITES",),
     "devxkit agent usage quota": ("READ_ONLY", "EXECUTES"),
+    "devxkit task list": ("READ_ONLY", "NETWORK"),
+    "devxkit task plan": ("READ_ONLY", "NETWORK"),
     "devxkit ci plan": ("READ_ONLY",),
     "devxkit ci status": ("READ_ONLY",),
     "devxkit ci run": ("WRITES", "EXECUTES"),

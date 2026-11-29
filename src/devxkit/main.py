@@ -21,6 +21,7 @@ from .project import app as project_app
 from .release.cli import app as release_app
 from .serena import app as serena_app
 from .skills.cli import app as skills_app
+from .tasks.cli import app as tasks_app
 from .tools.cli import app as tools_app
 
 app = typer.Typer(help="Governed project operations CLI.", no_args_is_help=True)
@@ -40,6 +41,7 @@ app.add_typer(project_app, name="project")
 app.add_typer(release_app, name="release")
 app.add_typer(serena_app, name="serena")
 app.add_typer(skills_app, name="skills")
+app.add_typer(tasks_app, name="task")
 app.add_typer(tools_app, name="tools")
 
 
