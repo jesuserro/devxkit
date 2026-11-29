@@ -11,7 +11,6 @@ Use the DevXKit wrapper for normal setup and upgrades:
 devxkit herdr cockpit status
 devxkit herdr cockpit link --dry-run
 devxkit herdr cockpit link
-herdr plugin pane open --plugin jesuserro.cockpit --entrypoint desktop-commander
 ```
 
 `devxkit herdr cockpit link` resolves its source from the installed or checked-out
@@ -25,7 +24,7 @@ and registered source paths for automation.
 Link status is independent of the historical DIL bridge. The plugin deliberately
 registers no `startup` or `workspace.created` bridge hook: automatic DIL orchestration was retired during private
 development, and an installed wheel is not a repository workspace.
-Linking the plugin only registers its panes; it does not inspect, create, or
+Linking the plugin only registers it (it declares no panes, actions, startup or event hooks since 0.4.0; see [herdr-plugin-retirement.md](herdr-plugin-retirement.md)); it does not inspect, create, or
 repair bridges in absent or unrelated DevXKit workspaces. Herdr continues to own
 its official generated integration hooks. Use `devxkit agent dispatch bridge-health`
 only for explicit historical diagnostics.
@@ -62,10 +61,10 @@ herdr plugin link "$(pwd)/integrations/herdr/jesuserro-cockpit" --enabled
 herdr plugin list --plugin jesuserro.cockpit --json
 ```
 
-The `desktop-commander` pane uses the `🟢 DC` label and best-effort
-`herdr tab rename`. Rename failure does not block the workload. Herdr currently
-has no supported per-tab color or automatic `herdr tab move`; do not invent
-either capability. Optional manual keybindings may use `move_tab_previous`.
+The former `desktop-commander` (`🟢 DC`) pane was retired; use `herdr tab rename`
+directly for labels. Herdr currently has no supported per-tab color or automatic
+`herdr tab move` (see `move_tab_previous` for a manual keybinding); do not invent
+either capability.
 
 `devxkit herdr cockpit status` and `devxkit agent doctor` are read-only. A missing
 Herdr binary, integration, or plugin is a WARN in `agent doctor` and does not
@@ -77,8 +76,8 @@ integrations, or changes Codex trust policy.
 
 ### Historical DIL bridge
 
-The `dil-bridge` pane remains from the private v0.9.1 milestone for historical reproduction
-and explicit diagnostics, but it is not automatically opened or repaired. The
+The `dil-bridge` pane was removed in plugin 0.4.0 and is no longer launchable; this section is
+historical documentation of the private v0.9.1 milestone. The
 legacy bridge was the bounded Git-writable closure actor for workers whose
 managed sandbox could edit source but could not write `.git`.
 After completing the ignored `pr-body.md`, the worker uses plain
