@@ -702,3 +702,19 @@ def test_toolchain_versions_come_from_status_rows_without_new_tool_calls(
         "status": "OK",
     }
     assert data["attention"] == [{"name": "ty", "status": "MISSING"}]
+
+
+def test_linked_worktree_process_maps_to_inventory_family(
+    tmp_path: Path, opts: repo.Options, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _ = make_repo(tmp_path, ["true"])
+    linked = tmp_path / "linked"
+    _git(root, "worktree", "add", "--detach", str(linked))
+
+    class P:
+        agent, pid, state, mode = "opencode", 4242, "RUNNING", None
+        cwd = str(linked)
+
+    monkeypatch.setattr(host, "discover", lambda _fs: [P()])
+    payload = _build(tmp_path, {"canonical": root}, opts)
+    assert payload["host"]["processes"]["data"]["agents"][0]["inventory_repo"] == "canonical"

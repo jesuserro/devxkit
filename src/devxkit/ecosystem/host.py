@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from devxkit.agent.observability import ProcFS, discover
+from devxkit.herdr.layout import resolve_repo_family
 
 from .models import Scrubber, guarded, source
 
@@ -34,6 +35,14 @@ def collect_processes(
             return source("unknown", detail="process table is not readable on this host")
         found = discover(fs)
         agents: list[dict[str, Any]] = []
+        # Same repository-family identity as the native Herdr layout; linked
+        # worktrees are not separate projects, and ambiguous inventory entries
+        # are never silently attributed to one of them.
+        families: dict[str, list[str]] = {}
+        for path, name in repo_paths.items():
+            family = resolve_repo_family(path)
+            if family is not None and family.source == "git-family":
+                families.setdefault(family.family_key, []).append(name)
         for proc in found[:MAX_PROCESSES]:
             cwd = os.path.normpath(proc.cwd) if proc.cwd else None
             repo = next(
@@ -44,6 +53,11 @@ def collect_processes(
                 ),
                 None,
             )
+            if repo is None and cwd:
+                family = resolve_repo_family(cwd)
+                names = families.get(family.family_key, []) if family else []
+                if len(names) == 1:
+                    repo = names[0]
             item: dict[str, Any] = {
                 "agent": scrub.text(proc.agent, 32),
                 "state": scrub.opt(proc.state, 32),
@@ -68,12 +82,12 @@ def collect_processes(
     return guarded(scrub, run)
 
 
-def _window(raw: Any) -> dict[str, Any]:
+def _window(raw: Any, scrub: Scrubber) -> dict[str, Any]:
     keys = ("name", "percent_remaining", "window_minutes", "resets_at", "freshness")
     if not isinstance(raw, dict):
         return {}
     return {
-        k: (v if isinstance(v, int | float | bool | type(None)) else str(v)[:64])
+        k: (v if isinstance(v, int | float | bool | type(None)) else scrub.text(v, 64))
         for k, v in ((k, raw.get(k)) for k in keys)
     }
 
@@ -101,13 +115,15 @@ def collect_quota(
                     "provider": scrub.opt(entry.get("provider"), 32),
                     "status": scrub.text(quota.get("status", "unknown"), 32),
                     "reason": scrub.text(quota["reason"]) if quota.get("reason") else None,
-                    "windows": [_window(w) for w in (quota.get("windows") or [])[:MAX_WINDOWS]],
+                    "windows": [
+                        _window(w, scrub) for w in (quota.get("windows") or [])[:MAX_WINDOWS]
+                    ],
                 }
             )
         return source(
             "ok",
             {
-                "generated_at": payload.get("generated_at"),
+                "generated_at": scrub.opt(payload.get("generated_at"), 32),
                 "stale_after_seconds": payload.get("stale_after_seconds"),
                 "providers": out,
                 "claim": "per-provider native evidence; unknown/stale/error is never availability",
