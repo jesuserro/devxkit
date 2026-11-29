@@ -1,0 +1,180 @@
+# Bounded durable event ledger (`devxkit event`)
+
+`devxkit event` consumes existing evidence through interfaces that already
+exist in DevXKit and records durable, deduplicated events in a private
+owner-only SQLite ledger. It is deliberately **not** a generic event framework,
+message bus or daemon: there is no loop, no scheduler, no plugin registry and
+no shell handler. One invocation is one bounded pass that terminates.
+
+Recorded events are **historical observations**, not live readiness: the
+ledger proves that a source reported a state at poll time, nothing more.
+State deduplication does not replay every transition (an event ID is stable
+per state, so a state seen twice is one record), and a `task_ready` or
+`local_gate_pass` record grants no ownership and authorizes no action.
+Pending and retrying are explicit statuses, never completion.
+
+## Commands
+
+| Command | Effect |
+|---------|--------|
+| `devxkit event poll [--repo OWNER/REPO]... [--source NAME]... [--receipt PATH]... [--branch NAME] [--max-runs N] [--max-issues N] [--max-dependency-calls N] [--timeout S] [--evidence-dir DIR] [--ledger-dir DIR] [--dry-run] [--json]` | Read every enabled source once and record new events. |
+| `devxkit event run-once` (same options) `[--max-events N] [--max-attempts N]` | Poll, then process pending events through the single built-in handler, one transaction per event. |
+| `devxkit event status [--ledger-dir DIR] [--max-events N] [--json]` | Read-only ledger snapshot: counts, checkpoints, recent events, explicit errors. |
+
+Exit codes: `0` complete, `1` a source read failed, a source reported an
+explicit problem (malformed evidence, stale evidence, conflicting head or
+result) or an event was parked as an error, `2` refused or usage error
+(nothing was recorded, including unsafe or incompatible ledgers in a dry run).
+
+## Sources
+
+Sources are selected with repeatable `--source`; the default is all four.
+Every source reads through a native interface DevXKit already owns:
+
+| Source | Native interface | Event identity | Event state |
+|--------|-------------------|----------------|-------------|
+| `github-actions` | bounded single-page `gh api --method GET /repos/{repo}/actions/runs` | `run:{id}:{attempt}` | `completed:{conclusion}` |
+| `task-inventory` | the read-only task engine (`GET /issues`, native dependencies) | `issue:{number}` | readiness `ready` / `blocked` / `unknown` |
+| `local-ci` | exact local CI evidence (`devxkit ci`), verified against the current worktree | `run:{run_id}` | `pass` / `fail` / `timeout` / `drift` |
+| `worker-receipts` | explicit `--receipt` JSON files (owner-only, max 5, 64 KiB) | `{worker}#{task}@{head}` | `pass` / `fail` |
+
+Completion is only ever explicit:
+
+- A hosted run is an event only when GitHub reports `status: "completed"`
+  with a conclusion; queued, in-progress and unknown conclusions are counted
+  `non_terminal` and never become completion events. Run ids and attempts must
+  be real positive integers (booleans are rejected). Workflow-run reads use a
+  single-page GET fetcher (never `--paginate`), so one poll downloads at most
+  `--max-runs` entries. The task inventory keeps the task engine's own
+  paginating fetcher and its explicit truncation contract.
+- Local CI evidence becomes an event only when it is internally exact
+  (`state: "complete"`, `expected_head == head == final_head`, a claimed pass
+  has every step `pass`/exit 0) **and** it describes the current worktree:
+  same root (evidence is worktree-scoped by repo key), the current HEAD and
+  tree, the current validation-config digest, and no blockers. Stale or
+  mismatched evidence is an explicit non-actionable problem
+  (`evidence_head_mismatch`, `evidence_tree_mismatch`,
+  `evidence_config_mismatch`, `worktree_blocked`) and produces no event; a
+  failure that matches the current worktree is recorded as a current
+  observation, never as a PASS.
+- A worker receipt is a **self-report**, not proof that a worker stopped or
+  that its work passed. It becomes an event only if its exact identity
+  verifies (`schema_version: 1`, restricted worker name, valid `owner/repo`,
+  positive integer task, full 40-hex head SHA, explicit `result`, timestamps,
+  `run_id`) **and** the file itself is an owner-only regular bounded file
+  (current uid, no group/other access, no symlink following). Anything else is
+  a `malformed_receipt` problem. Receipts are the only worker completion
+  signal; nothing is inferred from agent logs or process status.
+
+## Event identity and idempotency
+
+The event ID is `sha256(source | repo | identity | state)[:32]` — a pure
+function of the source, repository scope, stable identity and observed state.
+It contains no timestamp, so replaying the same source data always produces
+the same event ID and dedupes (insert only when new). Re-observing an existing
+event updates `last_seen_at` and never resets its status: a processed event
+stays processed, so poll, replay and process restart are idempotent. GitHub
+repository scopes are lower-cased and resolved from explicit `--repo` values
+or an anchored strict origin parse (`https://github.com/`, `git@github.com:`,
+`ssh://git@github.com/` URLs only — never a substring match). Local evidence
+uses the private `local:{repo-key}` scope of this worktree.
+
+## Ledger and checkpoints
+
+Default location:
+`${XDG_STATE_HOME:-~/.local/state}/devxkit/events/<repo-key>/ledger.db`,
+outside the worktree (an in-worktree `--ledger-dir` is refused). Directories
+are `0700`, the database and its rollback journals are `0600`, owned by the
+current user; SQLite is opened under a private umask, and pre-existing
+foreign-owned, special, symlinked or group/other-accessible files (including
+ledger-adjacent files) are refused before connecting. `status` and dry-run
+dedupe open the ledger read-only (`mode=ro`); an unsafe or incompatible
+ledger is refused even in a dry run, never reported as "all new".
+
+Checkpoints are keyed by `(source, repo)`, so multi-repository polls record
+one row per source scope and never overwrite each other; poll totals are
+aggregated across outcomes without double counting.
+
+Ledger schema is version 2 (`meta.schema_version`). There is no migration
+from the unreleased schema-1 candidate: an incompatible ledger is refused
+explicitly; remove it or choose a fresh `--ledger-dir`.
+
+Every recorded state change is an explicit `BEGIN IMMEDIATE` transaction:
+
+- one transaction per poll upserts all events and checkpoints (atomic pass);
+- one transaction per processed event (crash-safe per-event outcomes), and
+  every status transition is guarded to act only while the row is still
+  `pending`, so concurrent retries never clobber a settled outcome;
+- unexpected handler failures count bounded attempts (`--max-attempts`,
+  default 3) and park the event as `error` with the exact reason.
+
+## The built-in handler
+
+One handler exists. It maps `(source, state)` to a recorded action label and
+writes the action with the exact source evidence into the ledger:
+
+| Event state | Action | Actionable |
+|-------------|--------|------------|
+| `github-actions completed:success` | `ci_green` | yes |
+| `github-actions completed:failure/timed_out/cancelled/startup_failure/action_required` | `ci_failed` | no |
+| `github-actions completed:neutral/skipped` | `ci_recorded` | no |
+| `github-actions completed:unknown` | `ci_unknown` | no |
+| `task-inventory ready` | `task_ready` | yes |
+| `task-inventory blocked` | `task_blocked` | no |
+| `task-inventory unknown` | `task_unknown` | no |
+| `local-ci pass` | `local_gate_pass` | yes |
+| `local-ci fail/timeout/drift` | `local_gate_fail` | no |
+| `worker-receipts pass` | `worker_reported` | no |
+| `worker-receipts fail` | `worker_failed` | no |
+
+"Actionable" means the record is a positive input for the Director's explicit
+review — nothing is ever executed automatically. The handler never merges,
+pushes, comments, launches a process, edits GitHub or starts anything else.
+Worker receipts are deliberately non-actionable: verifying a worker's claim
+(exact-head CI review, worktree inspection, task reconciliation) is a separate
+Director step. A receipt that contradicts a processed one — a different head
+for the same task, or the same head with a different reported result — is
+parked as an explicit `head_conflict` / `result_conflict` error for
+reconciliation instead of being recorded as a second outcome. An incomplete
+task-inventory snapshot (cycles, truncation, unreadable or inconsistent
+dependencies) makes the source outcome an error and suppresses every `ready`
+state from that snapshot.
+
+## Bounds
+
+Per-request `--timeout` (default 30 s, max 120 s); `--max-runs` per repository
+(default 20, max 100, one GET page); `--max-issues` (default 500) and
+`--max-dependency-calls` (default 100) as in the task engine; at most 5
+`--receipt` files of 64 KiB each; `--max-events` processed per run-once
+(default 50, max 500); `--max-attempts` (default 3, max 10); at most 5
+`--repo` repositories (lower-cased, deduplicated). Titles and evidence
+strings are capped. `--dry-run` performs the whole read and reports dedupe
+against an existing ledger but writes nothing — no directory or file is
+created.
+
+## What a recorded event means
+
+It means one native source reported this identity in this state with this
+evidence at poll time, and the ledger has preserved that fact exactly. It
+does **not** mean a hosted required check passed (see
+[local CI](local-ci.md)), that a task may be started (readiness is a planning
+signal, and only from complete snapshots), that a worker's claim was
+verified, or that any merge, release or publication decision has been made.
+The Director still reviews exact-head CI before integration
+([final gate](runbooks/final-gate.md)).
+
+## Limits
+
+- `gh` resolves its own authentication; no credentials are read by DevXKit.
+- GitHub reads need network and repository access; a failed read is an
+  explicit per-source error, never silence.
+- The ledger is private local state for one machine, user and worktree
+  (`repo-key`); it is not tamper-proof against the same uid.
+- The worker-receipt conflict scan is bounded to the most recent 1000
+  processed receipts per repository.
+- No subscription, webhook, cron or follow-up polling exists in v1.5; every
+  pass is invoked explicitly by a human or authorized command.
+- Receipt files are accepted only from the current user with owner-only
+  permissions; a receipt written by another uid or a world-readable file is
+  refused, which also means receipts must be produced by the same account
+  that runs the poll.

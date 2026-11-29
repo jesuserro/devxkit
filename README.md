@@ -139,6 +139,11 @@ bytes without changing the workstation catalog.
 - `devxkit ci plan|run|status` — exact-revision local validation of the committed
   project contract with private evidence; a local PASS is never a hosted check
   ([details](docs/local-ci.md)).
+- `devxkit event poll|run-once|status` — bounded durable event ledger over
+  existing native sources (hosted CI runs, task readiness, local CI evidence,
+  worker receipts) with deterministic event IDs, private SQLite checkpoints and
+  a single recording handler; no daemon and no automatic actions
+  ([details](docs/events.md)).
 
 ## Portable verification contracts
 

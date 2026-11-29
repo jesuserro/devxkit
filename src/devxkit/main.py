@@ -12,6 +12,7 @@ from .context.cli import app as context_app
 from .db.cli import app as db_app
 from .delivery.cli import app as delivery_app
 from .dotfiles.cli import app as dotfiles_app
+from .events.cli import app as event_app
 from .gitnexus.cli import app as gitnexus_app
 from .herdr.cli import app as herdr_app
 from .knowledge.cli import app as knowledge_app
@@ -32,6 +33,7 @@ app.add_typer(context_app, name="context")
 app.add_typer(db_app, name="db")
 app.add_typer(delivery_app, name="delivery")
 app.add_typer(dotfiles_app, name="dotfiles")
+app.add_typer(event_app, name="event")
 app.add_typer(gitnexus_app, name="gitnexus")
 app.add_typer(herdr_app, name="herdr")
 app.add_typer(knowledge_app, name="knowledge")
