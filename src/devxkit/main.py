@@ -27,6 +27,7 @@ from .serena import app as serena_app
 from .skills.cli import app as skills_app
 from .tasks.cli import app as tasks_app
 from .tools.cli import app as tools_app
+from .workers.cli import app as workers_app
 
 app = typer.Typer(help="Governed project operations CLI.", no_args_is_help=True)
 app.add_typer(agent_app, name="agent")
@@ -51,6 +52,7 @@ app.add_typer(serena_app, name="serena")
 app.add_typer(skills_app, name="skills")
 app.add_typer(tasks_app, name="task")
 app.add_typer(tools_app, name="tools")
+app.add_typer(workers_app, name="workers")
 
 
 def _version_callback(value: bool) -> None:

@@ -245,6 +245,110 @@ expect '"reservation": null'
 [[ ! -e "$W/route-state" ]] && { pass=$((pass + 1)); echo "PASS    route dry paths created no state"; } ||
 	{ fail=$((fail + 1)); echo "FAIL    route dry paths created state"; }
 
+# --- distributed workers (declared profiles; fake ssh; fixed CI contract) -----
+# A fake ssh on PATH answers the fixed probe/CI templates and enforces the
+# forced noninteractive options; no SSH server is configured or contacted.
+mkdir -p "$W/workers-bin"
+cat >"$W/workers-bin/ssh" <<'FAKESSH'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >>"$WORKERS_LOG"
+batch=0
+strict=0
+for arg in "$@"; do
+	[[ "$arg" == "BatchMode=yes" ]] && batch=1
+	[[ "$arg" == "StrictHostKeyChecking=yes" ]] && strict=1
+done
+[[ "$batch$strict" == "11" ]] || { echo "fake ssh: forced options missing" >&2; exit 98; }
+[[ "$WORKERS_MODE" == "fail" ]] && { echo "ssh: connect to host failed" >&2; exit 255; }
+[[ "$WORKERS_MODE" == "hang" ]] && exec sleep 300
+cmd="${*: -1}"
+case "$cmd" in
+	*"rev-parse --show-toplevel") printf '%s\n' "/srv/checkouts/devxkit" ;;
+	*"--git-common-dir") printf '%s\n' "/srv/checkouts/devxkit/.git" ;;
+	*"rev-parse HEAD") printf '%s\n' "$WORKERS_HEAD" ;;
+	*"symbolic-ref -q --short HEAD") printf 'main\n' ;;
+	*"status --porcelain=v1"*) [[ "$WORKERS_MODE" == "flood" ]] && { head -c 1048576 /dev/zero | tr '\0' 'x'; exit 0; }; printf '' ;;
+	*"remote get-url origin") printf 'git@github.com:jesuserro/devxkit.git\n' ;;
+	*"devxkit ci run --expected-head"*) printf '%s' "$WORKERS_CI_JSON" ;;
+	*"devxkit ci status"*) printf '%s' "$WORKERS_CI_STATUS" ;;
+	*) echo "fake ssh: unexpected command: $cmd" >&2; exit 97 ;;
+esac
+FAKESSH
+chmod +x "$W/workers-bin/ssh"
+export PATH="$W/workers-bin:$PATH"
+export WORKERS_LOG="$W/ssh-calls.log" WORKERS_MODE=ok
+export WORKERS_HEAD="$(printf 'a%.0s' {1..40})"
+export WORKERS_CI_JSON="$(printf '{"schema_version":1,"kind":"local_ci_run","run_id":"r1","state":"complete","result":"pass","expected_head":"%s","final_head":"%s"}' "$WORKERS_HEAD" "$WORKERS_HEAD")"
+export WORKERS_CI_STATUS="$(printf '{"schema_version":1,"kind":"local_ci_status","found":true,"matches_current_head":true,"evidence":{"state":"complete","result":"pass","final_head":"%s"}}' "$WORKERS_HEAD")"
+{
+	echo '[devxkit.workers]'
+	echo 'schema_version = 1'
+	echo ''
+	echo '[[devxkit.workers.profiles]]'
+	echo 'name = "lab-ssh"'
+	echo 'transport = "ssh"'
+	echo 'host = "lab-fake"'
+	echo 'path = "/srv/checkouts/devxkit"'
+	echo ''
+	echo '[[devxkit.workers.profiles]]'
+	echo 'name = "lab-local"'
+	echo 'transport = "local"'
+	echo "path = \"$W/delivery-consumer\""
+} >"$W/workers.toml"
+check "workers plan without declared profiles refuses" 1 devxkit workers plan
+expect "declare [devxkit.workers] explicitly"
+check "workers plan lists declared profiles" 0 devxkit workers plan --profiles "$W/workers.toml"
+expect "lab-ssh"
+expect "lab-local"
+check "workers status over ssh verifies identity" 0 devxkit workers status --profile lab-ssh --profiles "$W/workers.toml" --expected-head "$WORKERS_HEAD" --json
+expect '"verdict": "reachable"'
+expect '"head_matches": true'
+export WORKERS_MODE=fail
+check "workers status ssh transport failure is HOLD" 3 devxkit workers status --profile lab-ssh --profiles "$W/workers.toml" --json
+expect '"transport_error"'
+export WORKERS_MODE=hang
+check "workers status ssh timeout is bounded HOLD" 3 devxkit workers status --profile lab-ssh --profiles "$W/workers.toml" --timeout 2 --json
+expect '"timeout"'
+export WORKERS_MODE=flood
+check "workers status capped output fails closed" 1 devxkit workers status --profile lab-ssh --profiles "$W/workers.toml" --json
+expect "status_output_exceeded_cap"
+export WORKERS_MODE=ok
+check "workers status local real checkout" 0 devxkit workers status --profile lab-local --profiles "$W/workers.toml" --expected-head "$ci_head" --json
+expect '"verdict": "verified"'
+expect '"head_matches": true'
+check "workers run dry run never contacts ci" 0 devxkit workers run --profile lab-ssh --expected-head "$WORKERS_HEAD" --profiles "$W/workers.toml" --json
+expect '"dry_run": true'
+if grep -q "devxkit ci run" "$WORKERS_LOG"; then
+	fail=$((fail + 1)); echo "FAIL    dry run executed the CI command"
+else
+	pass=$((pass + 1)); echo "PASS    dry run never executed the CI command"
+fi
+check "workers run ssh parsed pass at expected head" 0 devxkit workers run --profile lab-ssh --expected-head "$WORKERS_HEAD" --confirm --profiles "$W/workers.toml" --json
+expect '"outcome": "pass"'
+expect '"basis": "parsed_ci_result_json"'
+expect "never treated as validation PASS"
+export XDG_STATE_HOME="$W/workers-state"
+check "workers run local real exact-revision contract" 0 devxkit workers run --profile lab-local --expected-head "$ci_head" --confirm --timeout 120 --profiles "$W/workers.toml" --json
+expect '"outcome": "pass"'
+expect '"head_after_run"'
+check "workers evidence local real pass" 0 devxkit workers evidence --profile lab-local --profiles "$W/workers.toml" --json
+expect '"verified_pass_at_current_head": true'
+unset XDG_STATE_HOME
+if [[ ! -e "$W/workers-state/devxkit/routing" ]]; then
+	pass=$((pass + 1)); echo "PASS    workers never wrote routing reservations"
+else
+	fail=$((fail + 1)); echo "FAIL    workers wrote routing state"
+fi
+ci_calls="$(grep -c 'devxkit ci run --expected-head' "$WORKERS_LOG")"
+if [[ "$ci_calls" == "1" ]]; then
+	pass=$((pass + 1)); echo "PASS    ssh execution used the fixed CI contract exactly once"
+else
+	fail=$((fail + 1)); echo "FAIL    ssh ci executions: $ci_calls"
+fi
+export PATH="${PATH#"$W/workers-bin:"}"
+unset WORKERS_LOG WORKERS_MODE WORKERS_HEAD WORKERS_CI_JSON WORKERS_CI_STATUS
+
 # --- ecosystem snapshot (explicit inventory; offline; creates no state) -------
 printf 'schema_version = 1\n\n[[repos]]\nname = "consumer"\npath = "%s"\n\n[[repos]]\nname = "ghost"\npath = "%s"\n' "$W/delivery-consumer" "$W/no-such-repo" >"$W/eco-repos.toml"
 check "ecosystem status reports a partial snapshot offline" 3 bash -c 'cd "$0" && devxkit ecosystem status --inventory "$1" --evidence-dir "$2" --ledger-dir "$3" --route-state-dir "$4" --json' "$W/delivery-consumer" "$W/eco-repos.toml" "$W/eco-ci" "$W/eco-ledger" "$W/eco-route"

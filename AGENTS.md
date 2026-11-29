@@ -24,6 +24,7 @@ lives in `pyproject.toml`.
 | GitHub task inventory/plan | `devxkit task list` / `devxkit task plan` |
 | Event ledger | `devxkit event poll` / `run-once` / `status` |
 | Route plan / ownership | `devxkit route plan` / `claim` / `handoff` / `status` |
+| Distributed workers | `devxkit workers plan` / `status` / `run` / `evidence` |
 | Ecosystem snapshot | `devxkit ecosystem status --json` |
 | Operational dashboard | `devxkit dashboard build` |
 | Skill catalog | `devxkit skills list` |
@@ -97,6 +98,7 @@ Run these native commands for ordinary work. The prepared-slice interface
 - `docs/ecosystem.md` — read-only cross-project snapshot: sources, statuses, opt-ins, privacy.
 - `docs/dashboard.md` — read-only operational HTML dashboard over the ecosystem snapshot.
 - `docs/routing.md` — evidence-driven route plan, explicit worktree claim/handoff, limits.
+- `docs/workers.md` — explicit allowlisted local/SSH worker profiles, fixed read-only probes and the one confirmed exact-revision CI command.
 - `docs/local-ci.md` — `devxkit ci` exact-revision local runner, evidence and limits.
 - `releases/README.md` — public release and private milestone distinction.
 - `docs/devxkit-migration.md` — configuration bridges and consumer cutover guidance.
