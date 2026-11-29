@@ -145,9 +145,13 @@ bytes without changing the workstation catalog.
   a single recording handler; no daemon and no automatic actions
   ([details](docs/events.md)).
 - `devxkit ecosystem status` — read-only typed snapshot over the explicit repo
-  inventory: repo/branch/HEAD, declared vs tag vs installed version, local CI vs
-  hosted checks, ownership and host agent processes, each with status and
-  timestamp; offline by default ([details](docs/ecosystem.md)).
+  inventory: repo/branch/HEAD, declared vs observed tag vs installed version,
+  local CI vs hosted checks, ownership and host agent processes, each with
+  status and timestamp; offline by default ([details](docs/ecosystem.md)).
+- `devxkit dashboard build` — read-only operational HTML dashboard rendered
+  from the same typed snapshot: one private, owner-only, self-contained page
+  (no server, no external resources, no live monitoring)
+  ([details](docs/dashboard.md)).
 - `devxkit route plan|claim|handoff|status` — pure route selection from a
   declared per-project policy, installed CLIs and quota evidence (no launch, no
   paid fallback), plus an explicit private worktree reservation with

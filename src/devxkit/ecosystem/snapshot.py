@@ -183,8 +183,15 @@ def render_snapshot(payload: dict[str, Any]) -> str:
             f"{(git.get('head') or '?')[:10]:<10} "
             f"dirty={'?' if not git else ('yes' if git['dirty'] else 'no')} sync={sync}"
         )
+        version_parts = [f"declared={declared}"]
+        if ver.get("head_tags"):
+            head_tags = ",".join(ver["head_tags"])
+            if ver.get("declared_matches_head_tag") is False:
+                head_tags += " (mismatch)"
+            version_parts.append(f"head_tag={head_tags}")
+        version_parts.append(f"tag={tag} installed={inst}")
         lines.append(
-            f"  version declared={declared} tag={tag} installed={inst}  "
+            "  version " + " ".join(version_parts) + "  "
             f"local_ci={ci['status']}({(ci.get('data') or {}).get('result', '-')})  "
             f"hosted={s['hosted_checks']['status']}"
         )

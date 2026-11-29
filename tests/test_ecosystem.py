@@ -555,6 +555,71 @@ def test_declared_version_file_precedence_and_malformed(tmp_path: Path, opts: re
         assert "VERSION" in ver["detail"] and "abc" not in ver["detail"]
 
 
+# ------------------------------------------------- version-shaped tag observation
+
+
+def test_declared_head_tag_mismatch_and_behind_state_are_distinct_facts(
+    tmp_path: Path, opts: repo.Options
+) -> None:
+    # package.json declares 0.0.1 while HEAD is tagged v0.144.1 and the
+    # checkout is behind its local tracking ref (no fetch involved).
+    bare = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(bare), str(work)], check=True, capture_output=True)
+    (work / "package.json").write_text('{"name": "widget", "version": "0.0.1"}')
+    _git(work, "add", ".")
+    _git(work, "commit", "-q", "-m", "manifest")
+    _git(work, "tag", "v0.144.1")
+    (work / "f").write_text("1")
+    _git(work, "add", ".")
+    _git(work, "commit", "-q", "-m", "future")
+    _git(work, "push", "-q", "-u", "origin", "HEAD:main")
+    _git(work, "reset", "-q", "--hard", "HEAD~1")  # behind without any fetch
+
+    data = _src(_build(tmp_path, {"w": work}, opts), "version")["data"]
+    assert data["declared"]["version"] == "0.0.1"
+    assert data["head_tags"] == ["v0.144.1"]
+    assert data["declared_matches_head_tag"] is False
+    assert data["tag"] == {"state": "absent", "name": None, "commit": None}
+    assert data["nearest_reachable"]["name"] == "v0.144.1"
+    assert data["nearest_reachable"]["commits_behind_head"] == 0
+    sync = _src(_build(tmp_path, {"w": work}, opts), "git")["data"]["sync"]
+    assert (sync["state"], sync["ahead"], sync["behind"]) == ("behind", 0, 1)
+    assert "no fetch" in sync["basis"]
+
+
+def test_head_tags_are_observed_without_a_declared_version(
+    tmp_path: Path, opts: repo.Options
+) -> None:
+    root, _ = make_repo(tmp_path, ["true"])
+    _git(root, "tag", "v9.9.9")
+    ver = _src(_build(tmp_path, {"a": root}, opts), "version")
+    assert ver["status"] == "unknown" and ver["data"]["declared"] is None
+    assert ver["data"]["head_tags"] == ["v9.9.9"]  # observed independently
+    assert ver["data"]["nearest_reachable"]["commits_behind_head"] == 0
+    assert ver["data"]["declared_matches_head_tag"] is None
+
+    (root / "tracked.txt").write_text("moved\n")
+    _git(root, "commit", "-q", "-am", "past the tag")
+    data = _src(_build(tmp_path, {"a": root}, opts), "version")["data"]
+    assert data["head_tags"] == []
+    assert data["nearest_reachable"] == {
+        "name": "v9.9.9",
+        "commits_behind_head": 1,
+        "basis": "nearest reachable local version tag; historical once HEAD moved past it",
+    }
+
+
+def test_only_version_shaped_tags_are_reported(tmp_path: Path, opts: repo.Options) -> None:
+    root, _ = make_repo(tmp_path, ["true"])
+    for name in ("snapshot-1", "release", "vX", "2026"):
+        _git(root, "tag", name)
+    data = _src(_build(tmp_path, {"a": root}, opts), "version")["data"]
+    assert data["head_tags"] == []
+    assert data["nearest_reachable"] is None
+
+
 def _issue(number: int, blocked_by: int = 0, state: str = "open", title: str = "t") -> dict:
     return {
         "number": number,
