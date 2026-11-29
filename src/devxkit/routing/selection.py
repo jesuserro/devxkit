@@ -4,16 +4,19 @@
 output. Quota is judged per provider from a ``usage_quota`` snapshot:
 
 * ``verified``: native snapshot, every numeric window fresh with capacity left
-  and ordinary usage not disallowed.
+  and ordinary usage not disallowed. A window only counts as numeric when
+  ``percent_remaining`` is a finite number in ``0..100``.
 * ``exhausted``: a fresh window with no capacity, a rejected status that has
   not provably reset, or ``ordinary_usage_allowed`` false. Always excluded.
-* ``unverified``: stale, unknown or error evidence. Never claimed available;
-  eligible only when the candidate explicitly allows it, and ranked below
-  every verified candidate.
+* ``unverified``: stale, unknown or malformed evidence — including a
+  non-finite or out-of-range percentage. Never claimed available; eligible
+  only when the candidate explicitly allows it, and ranked below every
+  verified candidate.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from devxkit.agent.backends import DEFAULT_BACKEND_DEFINITIONS
@@ -36,6 +39,21 @@ def costly_backend(provider: str) -> bool:
     return backend is not None and (backend.manual_only or backend.cost_profile == "high")
 
 
+def _percent(window: dict[str, Any]) -> tuple[bool, float | None]:
+    """Classify ``percent_remaining`` as ``(malformed, value)``.
+
+    The value is a real, finite number within ``0..100`` or ``None``;
+    booleans are absent (never numeric), and a non-finite or out-of-range
+    number is malformed evidence that must not produce a false ``verified``.
+    """
+    remaining = window.get("percent_remaining")
+    if isinstance(remaining, bool) or not isinstance(remaining, int | float):
+        return False, None
+    if not math.isfinite(remaining) or not 0 <= remaining <= 100:
+        return True, None
+    return False, float(remaining)
+
+
 def judge_quota(quota: dict[str, Any] | None) -> dict[str, Any]:
     """Classify one provider quota snapshot as verified / exhausted / unverified."""
     if not isinstance(quota, dict):
@@ -46,21 +64,29 @@ def judge_quota(quota: dict[str, Any] | None) -> dict[str, Any]:
     windows = [w for w in quota.get("windows") or [] if isinstance(w, dict)]
     headroom: float | None = None
     all_fresh_numeric = bool(windows)
+    malformed = False
     for window in windows:
         freshness = window.get("freshness")
-        remaining = window.get("percent_remaining")
-        numeric = isinstance(remaining, int | float) and not isinstance(remaining, bool)
-        if numeric and freshness == "fresh" and remaining <= 0:
+        bad_percent, remaining = _percent(window)
+        if remaining is not None and freshness == "fresh" and remaining <= 0:
             return {"state": "exhausted", "reason": "fresh window exhausted", "headroom": 0.0}
         raw_status = window.get("status")
         if isinstance(raw_status, str) and raw_status.lower() in _REJECTED and freshness != "stale":
             return {"state": "exhausted", "reason": "window status rejected", "headroom": None}
-        if not (numeric and freshness == "fresh"):
+        if bad_percent:
+            malformed = True
+        if remaining is None or freshness != "fresh":
             all_fresh_numeric = False
         elif headroom is None or remaining < headroom:
-            headroom = float(remaining)
+            headroom = remaining
     if status == "available" and all_fresh_numeric:
         return {"state": "verified", "reason": "fresh native quota windows", "headroom": headroom}
+    if malformed:
+        return {
+            "state": "unverified",
+            "reason": "window percent_remaining is malformed (must be finite 0..100)",
+            "headroom": None,
+        }
     reason = quota.get("reason") if isinstance(quota.get("reason"), str) else None
     if reason is None:
         reason = f"quota status {status!r} is not a fresh numeric snapshot"

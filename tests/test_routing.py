@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ from typer.testing import CliRunner
 
 from devxkit.agent.observability import ProcFS
 from devxkit.main import app
-from devxkit.routing import reservation
+from devxkit.routing import procs, reservation
 from devxkit.routing.policy import PolicyError, parse_policy
 from devxkit.routing.selection import judge_quota, select_route
 
@@ -70,10 +71,19 @@ def policy(extra: str = "") -> Any:
 
 
 def fresh(remaining: float = 50.0) -> dict[str, Any]:
+    """A native-shaped snapshot window whose reset epoch is still in the future."""
     return {
         "status": "available",
         "ordinary_usage_allowed": None,
-        "windows": [{"name": "primary", "percent_remaining": remaining, "freshness": "fresh"}],
+        "windows": [
+            {
+                "name": "primary",
+                "percent_remaining": remaining,
+                "freshness": "fresh",
+                "resets_at": "2099-12-31T23:59:59Z",
+                "resets_at_epoch": 4_102_444_799,
+            }
+        ],
     }
 
 
@@ -761,12 +771,11 @@ def test_cli_plan_uses_saved_quota_and_reports_null_route(tmp_path, wt) -> None:
         ],
     )
     data = json.loads(result.stdout)
-    assert result.exit_code == 0 and data["selected"]["provider"] in {"codex", "claude"}
-    assert data["launch_plan"] == {
-        "launched": False,
-        "reservation_created": False,
-        "next": data["launch_plan"]["next"],
-    }
+    assert result.exit_code == 0 and data["selected"]["provider"] == "codex"
+    launch = data["launch_plan"]
+    assert launch["launched"] is False and launch["reservation_created"] is False
+    assert launch["recommendation"] == "launch" and launch["reasons"] == []
+    assert "claim" in launch["selection_vs_ownership"]
     assert not (tmp_path / "s").exists()
     old = tmp_path / "old.json"
     old.write_text(
@@ -842,3 +851,405 @@ def do_handoff_real(wt, state, real, pid):
         previous_receipt=None,
         confirm=True,
     )
+
+
+# --------------------------------------------- independent review corrections
+
+
+def two_claude_models() -> Any:
+    return policy(
+        '\n[[devxkit.routing.candidates]]\nprovider = "claude"\nmodel = "sonnet-2"\n'
+        'billing = "subscription"\ncapabilities = ["implement"]\nmax_complexity = "medium"\n'
+        "priority = 40\n"
+    )
+
+
+def test_claim_and_handoff_enforce_the_same_cost_policy_as_the_plan(wt, state, proc) -> None:
+    proc.add(500, cwd=wt)
+    metered = parse_policy(
+        __import__("tomllib").loads(
+            POLICY_TOML.replace(
+                'provider = "claude"\nmodel = "sonnet"\nbilling = "subscription"',
+                'provider = "claude"\nmodel = "sonnet"\nbilling = "metered"',
+            )
+        )
+    )
+    refused = refusal_of(reservation.claim, wt, state, metered, proc.fs, **claim_kw(wt))
+    assert refused.reasons == ["paid_billing_not_allowed"]
+    open_billing = parse_policy(
+        __import__("tomllib").loads(
+            POLICY_TOML.replace(
+                'provider = "claude"\nmodel = "sonnet"\nbilling = "subscription"',
+                'provider = "claude"\nmodel = "sonnet"\nbilling = "metered"',
+            ).replace("subscription_only = true", "subscription_only = false")
+        )
+    )
+    assert refusal_of(
+        reservation.claim, wt, state, open_billing, proc.fs, **claim_kw(wt)
+    ).reasons == ["cost_policy_required"]
+    # Cursor stays excluded as a costly/manual backend even with subscription billing.
+    proc.remove(500)
+    proc.add(502, agent="cursor-agent", cwd=wt, start=2200)
+    cursor = refusal_of(do_claim, wt, state, proc, provider="cursor", model="auto", pid=502)
+    assert cursor.reasons == ["cost_policy_required"]
+    assert not state.exists()
+    # Handoff is not a side door around the plan's cost policy either.
+    proc.remove(502)
+    proc.add(500, cwd=wt)
+    do_claim(wt, state, proc)
+    proc.remove(500)
+    proc.add(600, agent="cursor-agent", cwd=wt, start=4000)
+    refused = refusal_of(
+        do_handoff, wt, state, proc, to_provider="cursor", to_model="auto", to_pid=600
+    )
+    assert "cost_policy_required" in refused.reasons
+
+
+def test_claim_replay_requires_the_same_model_and_expected_head(wt, state, proc) -> None:
+    proc.add(500, cwd=wt)
+    do_claim(wt, state, proc)
+    head = git(wt, "rev-parse", "HEAD")
+    # Same worker/provider/pid but a different declared model is not a replay.
+    refused = refusal_of(
+        reservation.claim, wt, state, two_claude_models(), proc.fs, **claim_kw(wt, model="sonnet-2")
+    )
+    assert refused.reasons == ["worktree_already_reserved"]
+    # Neither is the same identity at a different expected HEAD.
+    assert refusal_of(do_claim, wt, state, proc, expected_head="d" * 40).reasons == [
+        "worktree_already_reserved"
+    ]
+    # A HEAD move after the claim makes even the original parameters a non-replay.
+    git(wt, "commit", "-q", "--allow-empty", "-m", "move")
+    assert refusal_of(do_claim, wt, state, proc, expected_head=head).reasons == [
+        "worktree_already_reserved"
+    ]
+
+
+def test_confirm_rechecks_the_claimant_under_the_lock(wt, state, proc, monkeypatch) -> None:
+    proc.add(500, cwd=wt)
+    real = procs.verify_claimant
+    calls = {"n": 0}
+
+    def dying(procfs, pid, worktree, provider):
+        calls["n"] += 1
+        if calls["n"] > 1:  # the claimant dies right before the confirmed write
+            proc.remove(pid)
+        return real(procfs, pid, worktree, provider)
+
+    monkeypatch.setattr(procs, "verify_claimant", dying)
+    refused = refusal_of(do_claim, wt, state, proc)
+    assert refused.reasons == ["process_missing"]
+    assert not (state / reservation.worktree_identity(wt)["key"] / "reservation.json").exists()
+
+
+def test_confirm_rechecks_head_under_the_lock(wt, state, proc, monkeypatch) -> None:
+    proc.add(500, cwd=wt)
+    real = reservation.worktree_identity
+    calls = {"n": 0}
+
+    def drifting(worktree):
+        calls["n"] += 1
+        if calls["n"] > 1:  # HEAD moves between the checks and the confirmed write
+            git(wt, "commit", "-q", "--allow-empty", "-m", "drift")
+        return real(worktree)
+
+    monkeypatch.setattr(reservation, "worktree_identity", drifting)
+    refused = refusal_of(do_claim, wt, state, proc)
+    assert refused.reasons == ["head_mismatch"]
+    assert not (state / real(wt)["key"] / "reservation.json").exists()
+
+
+def test_confirm_handoff_rechecks_previous_writer_under_the_lock(
+    wt, state, proc, monkeypatch
+) -> None:
+    proc.add(500, cwd=wt)
+    do_claim(wt, state, proc)
+    proc.remove(500)
+    proc.add(600, agent="codex", cwd=wt, start=4000)
+    record_path = state / reservation.worktree_identity(wt)["key"] / "reservation.json"
+    before = record_path.read_bytes()
+    real = procs.verify_recorded
+    calls = {"n": 0}
+
+    def reappearing(procfs, recorded, worktree):
+        calls["n"] += 1
+        if calls["n"] > 1:  # the previous writer returns before the confirmed write
+            proc.add(500, cwd=wt)
+        return real(procfs, recorded, worktree)
+
+    monkeypatch.setattr(procs, "verify_recorded", reappearing)
+    refused = refusal_of(do_handoff, wt, state, proc)
+    assert refused.reasons == ["previous_writer_present"]
+    assert record_path.read_bytes() == before
+
+
+def test_confirm_handoff_refuses_a_record_changed_under_the_lock(
+    wt, state, proc, monkeypatch
+) -> None:
+    proc.add(500, cwd=wt)
+    do_claim(wt, state, proc)
+    proc.remove(500)
+    proc.add(600, agent="codex", cwd=wt, start=4000)
+    record_path = state / reservation.worktree_identity(wt)["key"] / "reservation.json"
+    before = record_path.read_bytes()
+    real = reservation.read_reservation
+    calls = {"n": 0}
+
+    def raced(base, key):
+        record = real(base, key)
+        calls["n"] += 1
+        if calls["n"] == 2:  # the in-lock read sees a different record
+            return {**record, "revision": record["revision"] + 5}
+        return record
+
+    monkeypatch.setattr(reservation, "read_reservation", raced)
+    refused = refusal_of(do_handoff, wt, state, proc)
+    assert refused.reasons == ["reservation_changed_during_handoff"]
+    assert record_path.read_bytes() == before
+
+
+def test_malformed_reservation_record_is_an_explicit_hold(wt, state, proc) -> None:
+    proc.add(500, cwd=wt)
+    do_claim(wt, state, proc)
+    directory = state / reservation.worktree_identity(wt)["key"]
+    record = json.loads((directory / "reservation.json").read_text())
+    damaged_records = [
+        {**record, "owner": {**record["owner"], "process": {"pid": "500"}}},
+        {**record, "history": []},
+        {**record, "claimed_head": "zz"},
+        {k: v for k, v in record.items() if k != "revision"},
+    ]
+    for damaged in damaged_records:
+        (directory / "reservation.json").write_text(json.dumps(damaged))
+        held = refusal_of(do_claim, wt, state, proc)
+        assert held.hold and held.reasons == ["reservation_malformed"]
+        snapshot = reservation.status(wt, state, proc.fs)
+        assert snapshot["problem"] == ["reservation_malformed"]
+        assert snapshot["reservation"] is None
+    (directory / "reservation.json").write_text("[]")
+    assert refusal_of(do_claim, wt, state, proc).reasons == ["reservation_malformed"]
+
+
+def test_unsafe_lock_file_is_hold_and_is_never_written_through(wt, state, proc) -> None:
+    proc.add(500, cwd=wt)
+    # Owner-only state levels, created exactly as the writer would create them.
+    state.parent.mkdir(mode=0o700)
+    state.mkdir(mode=0o700)
+    directory = state / reservation.worktree_identity(wt)["key"]
+    directory.mkdir(mode=0o700)
+    (directory / "lock").write_text("")
+    (directory / "lock").chmod(0o666)
+    held = refusal_of(do_claim, wt, state, proc)
+    assert held.hold and held.reasons == ["lock_file_unsafe"]
+    assert not (directory / "reservation.json").exists()
+
+
+def test_claimant_unreadable_process_entry_is_hold(wt, state, proc) -> None:
+    proc.add(500, cwd=wt)
+    (proc.root / "500" / "stat").chmod(0)
+    try:
+        if os.access(proc.root / "500" / "stat", os.R_OK):
+            pytest.skip("permissions not enforced for this user")
+        held = refusal_of(do_claim, wt, state, proc)
+        assert held.hold and held.reasons == ["process_unreadable"]
+        assert not state.exists()
+    finally:
+        (proc.root / "500" / "stat").chmod(0o600)
+
+
+def test_claim_refuses_a_process_owned_by_another_user(wt, state, proc) -> None:
+    proc.add(500, cwd=wt)
+    proc.fs.uid += 1  # the table now reports the claimant as foreign-owned
+    refused = refusal_of(do_claim, wt, state, proc)
+    assert "process_not_owned" in refused.reasons
+    assert not state.exists()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [float("nan"), float("inf"), -0.5, 100.5],
+)
+def test_nonfinite_or_out_of_range_percent_is_malformed_never_verified(bad) -> None:
+    quota = {"status": "available", "windows": [{"percent_remaining": bad, "freshness": "fresh"}]}
+    judged = judge_quota(quota)
+    assert judged["state"] == "unverified" and judged["headroom"] is None
+    assert "malformed" in judged["reason"]
+
+
+def test_boolean_or_absent_percent_never_verifies() -> None:
+    for bad in (True, "80", None):
+        quota = {
+            "status": "available",
+            "windows": [{"percent_remaining": bad, "freshness": "fresh"}],
+        }
+        assert judge_quota(quota)["state"] == "unverified"
+
+
+def test_one_malformed_window_disables_verified_for_the_whole_quota() -> None:
+    quota = {
+        "status": "available",
+        "windows": [
+            fresh()["windows"][0],
+            {"percent_remaining": float("nan"), "freshness": "fresh"},
+        ],
+    }
+    judged = judge_quota(quota)
+    assert judged["state"] == "unverified" and "malformed" in judged["reason"]
+
+
+def plan_args(pol: Path, worktree: Path, state: Path, quota: Path) -> list[str]:
+    return [
+        "route",
+        "plan",
+        "--policy",
+        str(pol),
+        "--worktree",
+        str(worktree),
+        "--state-dir",
+        str(state),
+        "--quota-file",
+        str(quota),
+        "--capability",
+        "implement",
+        "--json",
+    ]
+
+
+def saved_inventory(
+    path: Path, quota: dict[str, Any] | None, *, generated_at: str | None = None
+) -> None:
+    from datetime import UTC, datetime
+
+    stamp = generated_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    providers = [] if quota is None else [{"provider": "codex", "quota": quota}]
+    path.write_text(json.dumps({"generated_at": stamp, "providers": providers}))
+
+
+def test_saved_fresh_window_cannot_stay_fresh_after_its_reset_epoch(wt, tmp_path) -> None:
+    pol = tmp_path / "policy.toml"
+    pol.write_text(POLICY_TOML)
+    from datetime import UTC, datetime
+
+    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    expired = fresh()
+    expired["windows"][0]["resets_at_epoch"] = int(time.time()) - 3600
+    inventory = tmp_path / "expired.json"
+    saved_inventory(inventory, expired, generated_at=stamp)
+    result = cli.invoke(app, plan_args(pol, wt, tmp_path / "s", inventory))
+    data = json.loads(result.stdout)
+    assert result.exit_code == 0
+    codex = next(e for e in data["excluded"] if e["provider"] == "codex")
+    assert codex["reasons"] == ["quota_unverified"]
+    assert data["selected"]["provider"] == "claude"
+
+
+def test_quota_file_with_future_timestamp_is_rejected(wt, tmp_path) -> None:
+    pol = tmp_path / "policy.toml"
+    pol.write_text(POLICY_TOML)
+    from datetime import UTC, datetime, timedelta
+
+    stamp = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    inventory = tmp_path / "future.json"
+    saved_inventory(inventory, fresh(), generated_at=stamp)
+    result = cli.invoke(app, plan_args(pol, wt, tmp_path / "s", inventory))
+    assert result.exit_code == 2
+    assert "future" in result.output
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "not json",
+        "[]",
+        '{"generated_at": "2020-01-01T00:00:00Z", "providers": {}}',
+        '{"generated_at": "2020-01-01T00:00:00Z", "providers": [1]}',
+        '{"generated_at": "2020-01-01T00:00:00Z", "providers": [{"provider": 5, "quota": {}}]}',
+        '{"generated_at": "2020-01-01T00:00:00Z", "providers": '
+        '[{"provider": "codex", "quota": []}]}',
+        '{"generated_at": "2020-01-01T00:00:00Z", "providers": '
+        '[{"provider": "codex", "quota": {"windows": "no"}}]}',
+    ],
+)
+def test_malformed_quota_file_is_an_explicit_rejection(wt, tmp_path, body) -> None:
+    pol = tmp_path / "policy.toml"
+    pol.write_text(POLICY_TOML)
+    inventory = tmp_path / "broken.json"
+    inventory.write_text(body)
+    result = cli.invoke(app, plan_args(pol, wt, tmp_path / "s", inventory))
+    assert result.exit_code == 2
+
+
+def test_missing_quota_file_is_an_explicit_rejection(wt, tmp_path) -> None:
+    pol = tmp_path / "policy.toml"
+    pol.write_text(POLICY_TOML)
+    result = cli.invoke(app, plan_args(pol, wt, tmp_path / "s", tmp_path / "nope.json"))
+    assert result.exit_code == 2
+
+
+def test_cli_plan_does_not_recommend_launching_when_reserved(
+    wt, state, proc, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr("devxkit.routing.cli._procfs", lambda: proc.fs)
+    proc.add(500, cwd=wt)
+    do_claim(wt, state, proc)
+    pol = tmp_path / "policy.toml"
+    pol.write_text(POLICY_TOML)
+    inventory = tmp_path / "inv.json"
+    saved_inventory(inventory, fresh())
+    result = cli.invoke(app, plan_args(pol, wt, state, inventory))
+    data = json.loads(result.stdout)
+    launch = data["launch_plan"]
+    assert launch["recommendation"] == "do_not_launch"
+    assert "worktree_already_reserved" in launch["reasons"]
+    assert "worktree_already_reserved" in launch["next"]
+
+
+def test_cli_plan_does_not_recommend_launching_when_another_agent_is_present(
+    wt, state, proc, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr("devxkit.routing.cli._procfs", lambda: proc.fs)
+    proc.add(500, cwd=wt)  # an unregistered agent already works in the worktree
+    pol = tmp_path / "policy.toml"
+    pol.write_text(POLICY_TOML)
+    inventory = tmp_path / "inv.json"
+    saved_inventory(inventory, fresh())
+    result = cli.invoke(app, plan_args(pol, wt, state, inventory))
+    data = json.loads(result.stdout)
+    assert data["launch_plan"]["recommendation"] == "do_not_launch"
+    assert "agent_process_present" in data["launch_plan"]["reasons"]
+
+
+def test_cli_plan_does_not_recommend_launching_when_process_evidence_is_unknown(
+    wt, tmp_path, monkeypatch
+) -> None:
+    gone = ProcFS(str(tmp_path / "missing-proc"), uid=os.getuid(), clk_tck=100)
+    monkeypatch.setattr("devxkit.routing.cli._procfs", lambda: gone)
+    pol = tmp_path / "policy.toml"
+    pol.write_text(POLICY_TOML)
+    inventory = tmp_path / "inv.json"
+    saved_inventory(inventory, fresh())
+    result = cli.invoke(app, plan_args(pol, wt, tmp_path / "s", inventory))
+    data = json.loads(result.stdout)
+    assert data["launch_plan"]["recommendation"] == "do_not_launch"
+    assert "process_evidence_unknown" in data["launch_plan"]["reasons"]
+
+
+def test_cli_plan_does_not_recommend_launching_when_ownership_state_is_unreadable(
+    wt, state, tmp_path
+) -> None:
+    state.parent.mkdir(mode=0o700)
+    state.mkdir(mode=0o700)
+    directory = state / reservation.worktree_identity(wt)["key"]
+    directory.mkdir(mode=0o700)
+    (directory / "reservation.json").write_text("{}")
+    (directory / "reservation.json").chmod(0o644)
+    pol = tmp_path / "policy.toml"
+    pol.write_text(POLICY_TOML)
+    inventory = tmp_path / "inv.json"
+    saved_inventory(inventory, fresh())
+    result = cli.invoke(app, plan_args(pol, wt, state, inventory))
+    data = json.loads(result.stdout)
+    launch = data["launch_plan"]
+    assert launch["recommendation"] == "do_not_launch"
+    assert "ownership_unknown" in launch["reasons"]
+    assert data["ownership"]["unavailable"] == ["reservation_file_unsafe"]

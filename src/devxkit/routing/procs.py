@@ -62,6 +62,7 @@ def observe(procfs: ProcFS, pid: int) -> dict[str, Any]:
     if state in ("Z", "X"):
         result["status"] = "zombie"
         return result
+    result["owned"] = procfs.owned(pid)
     exe = procfs.link(pid, "exe")
     agent, _mode = classify(exe, procfs.argv_head(pid))
     result["provider"] = PROVIDER_OF_AGENT.get(agent) if agent else None
@@ -111,6 +112,9 @@ def verify_claimant(
     if seen["status"] != "present":
         return None, [f"process_{seen['status']}"]
     reasons: list[str] = []
+    if not seen.get("owned"):
+        # Another user's process is a provable fact, not evidence about this worker.
+        reasons.append("process_not_owned")
     if not seen.get("exe_readable") or seen.get("provider") is None:
         reasons.append("provider_identity_unverified")
     elif seen["provider"] != provider:

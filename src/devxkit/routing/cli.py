@@ -16,7 +16,7 @@ from devxkit.agent import usage_quota
 from devxkit.agent.observability import ProcFS
 from devxkit.output import JSON_OUTPUT_OPTION, echo_json
 
-from . import reservation
+from . import procs, reservation
 from .policy import COMPLEXITIES, PROVIDERS, PolicyError, RoutingPolicy, load_policy
 from .selection import CLI_COMMAND, PLAN_SCHEMA_VERSION, select_route
 
@@ -31,6 +31,11 @@ EXIT_HOLD = 3
 PLAN_CLAIM = (
     "A route plan is a pure selection from declared policy and observed evidence. It "
     "launches nothing, creates no reservation and is not a claim of task success."
+)
+LAUNCH_NEXT = "start the chosen worker explicitly, then `devxkit route claim --pid PID --confirm`"
+SELECTION_VS_OWNERSHIP = (
+    "selection ranks a declared candidate; it grants no ownership: the worktree is owned "
+    "only by an explicit `devxkit route claim` reservation for a verified live worker"
 )
 
 WorktreeOption = Annotated[
@@ -92,29 +97,90 @@ def _refused(action: str, refusal: reservation.Refusal, json_output: bool) -> No
     raise typer.Exit(code=EXIT_HOLD if refusal.hold else EXIT_REFUSED)
 
 
+def _reevaluate_reset_epochs(quota: dict[str, Any], now: float) -> dict[str, Any]:
+    """Re-check a saved window's freshness at read time; old windows never stay fresh.
+
+    A snapshot marked ``fresh`` was fresh when it was taken. At read time the
+    same window is fresh only while its reset epoch is a valid time still in
+    the future; a passed epoch means the window has reset since, and a
+    malformed epoch cannot prove anything.
+    """
+    for window in quota.get("windows") or []:
+        if not isinstance(window, dict) or window.get("freshness") != "fresh":
+            continue
+        resets = window.get("resets_at_epoch")
+        valid = (
+            isinstance(resets, int)
+            and not isinstance(resets, bool)
+            and 0 < resets <= usage_quota._MAX_EPOCH
+        )
+        if not valid:
+            window["freshness"] = "unknown"
+        elif resets <= now:
+            window["freshness"] = "stale"
+    return quota
+
+
 def _read_quota_file(path: Path, stale_after: int) -> dict[str, dict[str, Any] | None]:
-    info = path.lstat()
+    """Load a saved quota inventory, or reject the file with an explicit usage error.
+
+    Malformed data and future ``generated_at`` timestamps are rejected rather
+    than trusted; a missing or invalid timestamp keeps every provider unknown.
+    """
+    try:
+        info = path.lstat()
+    except OSError as error:
+        raise typer.BadParameter(
+            f"cannot read quota file: {error.strerror or type(error).__name__}"
+        ) from None
     if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_QUOTA_FILE_BYTES:
         raise typer.BadParameter("quota file must be a regular file under 1 MiB")
-    payload = json.loads(path.read_text(encoding="utf-8"))
     try:
-        generated = datetime.strptime(payload["generated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=UTC
-        )
-        age = time.time() - generated.timestamp()
-    except (KeyError, TypeError, ValueError):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise typer.BadParameter("quota file is not readable JSON") from None
+    if not isinstance(payload, dict):
+        raise typer.BadParameter("quota file must contain a JSON object")
+    providers = payload.get("providers")
+    if not isinstance(providers, list):
+        raise typer.BadParameter("quota file has no providers list")
+    generated_at = payload.get("generated_at")
+    age: float | None = None
+    if isinstance(generated_at, str):
+        try:
+            stamp = datetime.strptime(generated_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        except ValueError:
+            stamp = None
+        if stamp is not None:
+            age = time.time() - stamp.timestamp()
+            if age < 0:
+                raise typer.BadParameter(
+                    "quota snapshot generated_at is in the future; refusing the file"
+                )
+    if age is None:
         age = float("inf")
+    now = time.time()
     out: dict[str, dict[str, Any] | None] = {}
-    for entry in payload.get("providers", []):
-        if isinstance(entry, dict) and isinstance(entry.get("quota"), dict):
-            quota = entry["quota"]
-            if age > stale_after:
-                quota = {
-                    "status": "unknown",
-                    "reason": "quota file is older than --stale-after or has no generated_at",
-                    "windows": [],
-                }
-            out[str(entry.get("provider"))] = quota
+    for index, entry in enumerate(providers):
+        if not isinstance(entry, dict):
+            raise typer.BadParameter(f"providers[{index}] must be an object")
+        provider = entry.get("provider")
+        if not isinstance(provider, str) or not provider:
+            raise typer.BadParameter(f"providers[{index}].provider must be a non-empty string")
+        quota = entry.get("quota")
+        if not isinstance(quota, dict):
+            raise typer.BadParameter(f"providers[{index}].quota must be an object")
+        if quota.get("windows") is not None and not isinstance(quota.get("windows"), list):
+            raise typer.BadParameter(f"providers[{index}].quota.windows must be a list")
+        if age > stale_after:
+            quota = {
+                "status": "unknown",
+                "reason": "quota file is older than --stale-after or has no generated_at",
+                "windows": [],
+            }
+        else:
+            quota = _reevaluate_reset_epochs(quota, now)
+        out[provider] = quota
     return out
 
 
@@ -175,7 +241,15 @@ def plan_command(
     plan = select_route(
         declared, complexity=complexity, capabilities=capabilities, cli=cli_view, quota=quota
     )
-    ownership: dict[str, Any] | None = None
+    # Selection and ownership stay separate, and the plan never recommends
+    # launching against evidence it cannot verify: a live reservation, an
+    # unreadable process table, another agent already in the worktree, or no
+    # qualifying candidate each mean "do not launch".
+    procfs = _procfs()
+    blockers: list[str] = []
+    if not procfs.available():
+        blockers.append("process_evidence_unknown")
+    ownership: dict[str, Any]
     try:
         wt = reservation.worktree_identity(root)
         base = state_dir or reservation.default_state_base()
@@ -184,8 +258,23 @@ def plan_command(
             "worktree_reserved": existing is not None,
             "reservation": reservation._summary(existing) if existing else None,
         }
+        if existing is not None:
+            blockers.append("worktree_already_reserved")
+        elif procfs.available() and procs.agent_processes_in(procfs, wt["path"]):
+            blockers.append("agent_process_present")
     except reservation.Refusal as refusal:
         ownership = {"unavailable": refusal.reasons}
+        blockers.append("ownership_unknown")
+    if plan["selected"] is None:
+        blockers.append("no_route")
+    launch_plan = {
+        "launched": False,
+        "reservation_created": False,
+        "recommendation": "do_not_launch" if blockers else "launch",
+        "reasons": blockers,
+        "selection_vs_ownership": SELECTION_VS_OWNERSHIP,
+        "next": f"do not launch: {', '.join(blockers)}" if blockers else LAUNCH_NEXT,
+    }
     payload = {
         "schema_version": PLAN_SCHEMA_VERSION,
         "generator": "devxkit route plan",
@@ -193,11 +282,7 @@ def plan_command(
         "claim": PLAN_CLAIM,
         "quota_source": quota_source,
         "cli": {p: v["path"] for p, v in cli_evidence.items()},
-        "launch_plan": {
-            "launched": False,
-            "reservation_created": False,
-            "next": "start the chosen worker explicitly, then `devxkit route claim --pid`",
-        },
+        "launch_plan": launch_plan,
         "ownership": ownership,
         **plan,
     }
@@ -219,6 +304,10 @@ def plan_command(
             typer.echo(
                 f"  excluded {entry['provider']}/{entry['model']}: {', '.join(entry['reasons'])}"
             )
+        typer.echo(
+            f"  launch: {launch_plan['recommendation']}"
+            f"{' (' + ', '.join(blockers) + ')' if blockers else ''}"
+        )
     if plan["selected"] is None:
         raise typer.Exit(code=EXIT_REFUSED)
 
