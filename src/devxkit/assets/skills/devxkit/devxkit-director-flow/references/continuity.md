@@ -14,7 +14,9 @@ inferred:
 - authorization: repositories, agents allowed, commit/push/PR/merge/release/
   install/cleanup rights, stop boundary
 - stable release and merged `main` SHA; active issue, branch, worktree path
-- active agent identity: worker name, provider, model, session id
+- canonical Herdr server session (name or `default` and how it was selected)
+- active agent identity: worker name, provider, model, session id, and the
+  Herdr workspace/tab/pane of its observer
 - active process identity: `pid:starttime` (plus boot id) and its cwd, or
   `null` when no process is running
 - phase and the exact next gate (what evidence closes it)

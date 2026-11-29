@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -156,8 +157,8 @@ def test_sync_commands_are_log_only_quoted_and_per_provider(fx: Fx) -> None:
     # One native family space per directory, one labelled tab per session.
     assert len(fake.workspaces) == 3 and len(fake.tabs) == 3
     assert all(w["label"].startswith("DXK dir ") for w in fake.workspaces)
-    assert sorted(t["label"].split()[1] for t in fake.tabs) == ["claude", "codex", "opencode"]
-    assert all(t["label"].startswith("DXK ") for t in fake.tabs)
+    assert sorted(t["label"].split()[0] for t in fake.tabs) == ["claude", "codex", "opencode"]
+    assert all(re.match(r"^[a-z]+( #[0-9]+)? [0-9a-f]{6}$", t["label"]) for t in fake.tabs)
     assert "pid" not in json.dumps(result["observers"]).lower()
     assert ".jsonl" not in json.dumps(result).lower()
 

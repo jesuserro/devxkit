@@ -56,6 +56,10 @@ class FakeHerdr:
         self.panes: list[dict] = []
         self.active: set[str] = set()
         self.fail: dict[tuple[str, str], str] = {}
+        self.sessions: list[dict] = []
+        self.session_payload: dict | None = None
+        self.session_error = False
+        self.closed_tabs: list[str] = []
 
     def deps(self) -> HerdrDeps:
         return HerdrDeps(
@@ -71,10 +75,11 @@ class FakeHerdr:
 
     def _route(self, argv: list[str]) -> tuple[str, str, int]:
         for i in range(1, len(argv) - 1):
-            if argv[i] in ("workspace", "tab", "pane") and argv[i + 1] in (
+            if argv[i] in ("workspace", "tab", "pane", "session") and argv[i + 1] in (
                 "list",
                 "create",
                 "rename",
+                "close",
                 "report-metadata",
                 "process-info",
                 "run",
@@ -102,6 +107,17 @@ class FakeHerdr:
         handler = getattr(self, f"_{group}_{sub.replace('-', '_')}")
         return handler(argv, i)
 
+    def _session_list(self, argv: list[str], _i: int) -> subprocess.CompletedProcess:
+        if self.session_error:
+            return self._err(argv, {"error": {"code": "internal"}})
+        # Actual native Herdr 0.9.5 emits the list at the top level (no envelope).
+        body = (
+            self.session_payload
+            if self.session_payload is not None
+            else {"sessions": self.sessions}
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(body), stderr="")
+
     def _workspace_list(self, argv: list[str], _i: int) -> subprocess.CompletedProcess:
         return self._ok(
             argv, {"workspaces": [dict(w) for w in self.workspaces], "type": "workspace_list"}
@@ -126,6 +142,11 @@ class FakeHerdr:
                 "root_pane": {"pane_id": pane_id, "cwd": cwd},
             },
         )
+
+    def _workspace_rename(self, argv: list[str], i: int) -> subprocess.CompletedProcess:
+        workspace = self._workspace(argv[i + 2])
+        workspace["label"] = " ".join(argv[i + 3 :])
+        return self._ok(argv, {"type": "workspace_info", "workspace": dict(workspace)})
 
     def _workspace_report_metadata(self, argv: list[str], i: int) -> subprocess.CompletedProcess:
         workspace = self._workspace(argv[i + 2])
@@ -161,9 +182,21 @@ class FakeHerdr:
         tab["label"] = argv[i + 3]
         return self._ok(argv, {"type": "tab_info", "tab": dict(tab)})
 
+    def _tab_close(self, argv: list[str], i: int) -> subprocess.CompletedProcess:
+        tab_id = argv[i + 2]
+        if not any(t["tab_id"] == tab_id for t in self.tabs):
+            return self._err(argv, {"error": {"code": "tab_not_found"}})
+        self.closed_tabs.append(tab_id)
+        self.tabs = [t for t in self.tabs if t["tab_id"] != tab_id]
+        self.panes = [p for p in self.panes if p["tab_id"] != tab_id]
+        return self._ok(argv, {"type": "ok"})
+
     def _pane_list(self, argv: list[str], _i: int) -> subprocess.CompletedProcess:
-        wid = argv[-1]
-        panes = [dict(p) for p in self.panes if p["workspace_id"] == wid]
+        if "--workspace" in argv:
+            wid = self._flag(argv, "--workspace")
+            panes = [dict(p) for p in self.panes if p["workspace_id"] == wid]
+        else:
+            panes = [dict(p) for p in self.panes]
         return self._ok(argv, {"panes": panes, "type": "pane_list"})
 
     def _pane_report_metadata(self, argv: list[str], i: int) -> subprocess.CompletedProcess:

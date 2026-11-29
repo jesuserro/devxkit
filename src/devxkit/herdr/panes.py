@@ -19,7 +19,7 @@ from .distribution import HerdrDeps, HerdrDistributionError, _run, default_herdr
 
 KNOWN_STATES = frozenset({"idle", "working", "blocked", "done", "unknown"})
 MAX_READ_LINES = 200
-SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 # Same id shapes the DevXKit tail commands accept.
 _TAIL_ID_RE = {
     "codex": re.compile(r"^[0-9a-fA-F][0-9a-fA-F-]{7,63}$"),

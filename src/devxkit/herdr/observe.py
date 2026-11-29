@@ -9,7 +9,10 @@ external process.
 Since the native layout change, observers live in Herdr's own hierarchy: one
 workspace per canonical repository family, one tab per task/provider session,
 pane cwd = exact worktree. Exact v1.1 single-session workspaces keep working
-and are matched first; nothing is migrated, renamed, moved or closed.
+and are matched first; nothing is migrated, renamed, moved or closed. The
+canonical server session is resolved once per invocation (see
+:mod:`devxkit.herdr.session`) and every workspace claim is verified by
+identity, never by label alone.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import os
 import re
 import shlex
 import sys
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -47,13 +51,16 @@ from .layout import (
     FAMILY_TOKEN,
     ISSUE_RE,
     PANE_TOKEN,
+    TAB_KEY_CHARS,
     RepoFamily,
     family_from_workspace_token,
     family_label,
     resolve_repo_family,
+    tab_identity_from_label,
     tab_label,
 )
 from .panes import SESSION_NAME_RE, _json_or_none
+from .session import SessionSelection
 
 MAX_OBSERVE_TIMEOUT = 3600
 OBSERVER_LABEL_PREFIX = "DXK observe"
@@ -80,11 +87,24 @@ EXPLICIT_AGENTS = ("codex", "claude", "opencode")
 _CODEX_FULL_ID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
 )
-START_SERVER_HINT = (
-    "No Herdr server is running. Start the native server explicitly (run `herdr`, or "
-    "`herdr --session NAME` and pass --session NAME here), then repeat this command. "
-    "DevXKit never starts it."
-)
+
+
+def start_server_hint(selection: SessionSelection | None = None) -> str:
+    """The fail-closed next step when no target server is running."""
+    if selection is not None and selection.name:
+        return (
+            f"No Herdr server is running for session {selection.name!r} "
+            f"(selected via {selection.source}). Start or attach it explicitly "
+            f"(run `herdr --session {selection.name}`), then repeat this command. "
+            "DevXKit never starts it, and a configured session is never silently "
+            "replaced by the default socket. To target another server, pass "
+            "--session explicitly or update the local DevXKit Herdr preference."
+        )
+    return (
+        "No Herdr server is running. Start the native server explicitly (run `herdr`, or "
+        "`herdr --session NAME` and pass --session NAME here), then repeat this command. "
+        "DevXKit never starts it."
+    )
 
 
 class ExplicitEvidenceError(HerdrDistributionError):
@@ -365,18 +385,28 @@ def sync_observers(
     deps: HerdrDeps | None = None,
     command_prefix: tuple[str, ...] | None = None,
     issue: str | None = None,
+    aliases: Mapping[str, str] | None = None,
+    selection: SessionSelection | None = None,
 ) -> dict[str, Any]:
     """Create or reuse bounded observer panes; never start a Herdr server.
 
     Layout: one Herdr workspace per canonical repository family (label
-    ``DXK repo <name> <identity>``), one tab per task/provider session, with
-    the exact worktree as the tab pane's cwd. Exact v1.1 single-session
-    workspaces are matched by their legacy label first and reused unchanged;
-    only targets without one join the family layout. Nothing is migrated,
-    renamed, moved or closed, and ambiguous labels are refused, never merged.
+    ``DXK repo <name> <identity>``, or the configured compact alias), one tab
+    per task/provider session, with the
+    exact worktree as the tab pane's cwd. A family workspace is claimed by
+    native identity token or by either label shape, so renaming it to a
+    configured display alias never duplicates or interrupts the observer.
+    Exact v1.1 single-session workspaces are matched by their legacy label
+    first and reused unchanged; only targets without one join the family
+    layout. Nothing is migrated, renamed, moved or closed, and ambiguous
+    candidates are refused, never merged.
     """
     if session is not None and not SESSION_NAME_RE.match(session):
         raise HerdrDistributionError("invalid Herdr session name")
+    if selection is None:
+        selection = SessionSelection(session, "explicit" if session else "default")
+    elif session is not None and selection.name != session:
+        raise HerdrDistributionError("--session and the resolved selection disagree")
     if not 1 <= lines <= MAX_LINES:
         raise HerdrDistributionError(f"--lines must be between 1 and {MAX_LINES}")
     if not 1 <= timeout <= MAX_OBSERVE_TIMEOUT:
@@ -394,10 +424,10 @@ def sync_observers(
     herdr_bin = effective.which("herdr")
     if herdr_bin is None:
         raise HerdrDistributionError("herdr is not on PATH")
-    prefix = [herdr_bin] + (["--session", session] if session else [])
+    prefix = [herdr_bin] + (["--session", selection.name] if selection.name else [])
     workspaces = _workspace_list(prefix, effective)
     if workspaces is None:
-        return _snapshot("not_running", observations, unresolved, [], explicit)
+        return _snapshot("not_running", observations, unresolved, [], explicit, selection)
 
     ordered, conflicts = _dedupe_targets(targets)
     results = list(conflicts)
@@ -420,6 +450,7 @@ def sync_observers(
                     family_states,
                     family_of_cwd,
                     effective,
+                    aliases=aliases,
                 )
             )
         except _AmbiguousFamilyError as exc:
@@ -430,7 +461,7 @@ def sync_observers(
                     target, "unresolved", None, state.refused_reason, None, family=state.family
                 )
             )
-    return _snapshot("running", observations, unresolved, results, explicit)
+    return _snapshot("running", observations, unresolved, results, explicit, selection)
 
 
 def _dedupe_targets(targets: list[_Target]) -> tuple[list[_Target], list[dict[str, Any]]]:
@@ -507,6 +538,8 @@ def _family_observer(
     family_states: dict[str, _FamilyState],
     family_of_cwd: dict[str, str],
     deps: HerdrDeps,
+    *,
+    aliases: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Place one observer as a tab of its repository family's workspace."""
     family_key = family_of_cwd.get(target.cwd)
@@ -528,12 +561,12 @@ def _family_observer(
             target, "unresolved", None, state.refused_reason, None, family=family
         )
     if state.workspace_id is None:
-        claimed = _claim_family_workspace(prefix, target, family, workspaces, deps)
+        claimed = _claim_family_workspace(prefix, target, family, workspaces, deps, aliases=aliases)
         if claimed is None:
             state.refused_reason = (
-                "a workspace already carries the family label but is not verified as "
-                "this repository family's DevXKit space; left untouched (no migration "
-                "or closing)"
+                "a workspace already carries the family identity or label but is not "
+                "verified as this repository family's DevXKit space; left untouched "
+                "(no migration or closing)"
             )
             return _observer_result(
                 target, "unresolved", None, state.refused_reason, None, family=family
@@ -552,7 +585,7 @@ def _family_observer(
     else:
         workspace_id = state.workspace_id
 
-    tab_name = tab_label(target.agent, target.session_ref, target.key, issue)
+    tab_name = tab_label(target.agent, target.key, issue)
     created_tab, tab_id, pane_id, tab_note = _resolve_tab(
         prefix, target, workspace_id, tab_name, auto_tab, deps
     )
@@ -587,29 +620,43 @@ def _claim_family_workspace(
     family: RepoFamily,
     workspaces: list[dict[str, Any]],
     deps: HerdrDeps,
+    *,
+    aliases: Mapping[str, str] | None = None,
 ) -> tuple[str, dict[str, Any] | None] | None:
     """Find or create the family workspace; ``None`` refuses a foreign claim.
 
+    A workspace is a candidate when its native family token carries this
+    family's identity (label-independent, so a renamed or reconciled space is
+    still found and never duplicated) or when its label is the family's
+    configured or generic label. Several candidates are refused as ambiguous.
     Returns ``(workspace_id, auto_tab)``; ``auto_tab`` is non-None only right
     after this call created the workspace, so its first tab can host the
     triggering target without an extra tab.
     """
-    label = family_label(family)
-    matches = [item for item in workspaces if item.get("label") == label]
-    if len(matches) > 1:
-        raise _AmbiguousFamilyError("several workspaces already carry the family label")
-    if matches:
-        workspace = matches[0]
+    identity = family.identity
+    label_shapes = {family_label(family, aliases=aliases), family_label(family)}
+    candidates = [
+        item
+        for item in workspaces
+        if family_from_workspace_token(item.get("tokens")) == identity
+        or item.get("label") in label_shapes
+    ]
+    if len(candidates) > 1:
+        raise _AmbiguousFamilyError(
+            "several workspaces already carry this family's identity or label"
+        )
+    if candidates:
+        workspace = candidates[0]
         workspace_id = _string(workspace.get("workspace_id"))
         if workspace_id is None:
             raise _AmbiguousFamilyError("family workspace id unavailable")
         token = family_from_workspace_token(workspace.get("tokens"))
         if token is not None:
-            return (workspace_id, None) if token == family.identity else None
+            return (workspace_id, None) if token == identity else None
         if _workspace_panes_match_family(prefix, workspace_id, family, deps):
             return workspace_id, None
         return None
-    created = _create_family_workspace(prefix, target, family, deps)
+    created = _create_family_workspace(prefix, target, family, deps, aliases=aliases)
     if created is None:
         return "", None  # creation failed; retryable on a later sync
     workspace_id, tab, pane = created
@@ -675,9 +722,11 @@ def _resolve_tab(
 
     tabs = _tab_list(prefix, workspace_id, deps)
     panes = _pane_list(prefix, workspace_id, deps)
-    # Issue is display metadata, not session identity. A prior label with
-    # another issue (or no issue) must not create another observer.
-    canonical_label = tab_label(target.agent, target.session_ref, target.key, None)
+    # Issue and label format are display metadata, not session identity. A
+    # prior tab with another issue, or created under the older DXK-prefixed
+    # label format, must not create another observer: matching goes through
+    # the deterministic (agent, key) identity parsed from any label shape.
+    identity = (target.agent, target.key[:TAB_KEY_CHARS])
     owned_tabs = {
         pane.get("tab_id")
         for pane in panes
@@ -687,10 +736,7 @@ def _resolve_tab(
         item
         for item in tabs
         if item.get("tab_id") in owned_tabs
-        or (
-            isinstance(item.get("label"), str)
-            and re.sub(r"^(DXK [^ ]+) #[0-9]{1,8} ", r"\1 ", item["label"]) == canonical_label
-        )
+        or tab_identity_from_label(item.get("label")) == identity
     ]
     if len(matches) > 1:
         return False, None, None, "several tabs already carry the observer label or token; refusing"
@@ -838,7 +884,12 @@ def _workspace_list(prefix: list[str], deps: HerdrDeps) -> list[dict[str, Any]] 
 
 
 def _create_family_workspace(
-    prefix: list[str], target: _Target, family: RepoFamily, deps: HerdrDeps
+    prefix: list[str],
+    target: _Target,
+    family: RepoFamily,
+    deps: HerdrDeps,
+    *,
+    aliases: Mapping[str, str] | None = None,
 ) -> tuple[str, str, str] | None:
     """Create the family workspace at the target's exact worktree; no focus."""
     completed = _run(
@@ -850,7 +901,7 @@ def _create_family_workspace(
             "--cwd",
             target.cwd,
             "--label",
-            family_label(family),
+            family_label(family, aliases=aliases),
             "--no-focus",
         ],
         timeout=10,
@@ -1049,24 +1100,28 @@ def _snapshot(
     unresolved: list[UnresolvedAgent],
     observers: list[dict[str, Any]],
     explicit: list[ExplicitObservation] | None = None,
+    selection: SessionSelection | None = None,
 ) -> dict[str, Any]:
     snapshot: dict[str, Any] = {
         "server": server,
+        "session": (selection or SessionSelection(None, "default")).as_payload(),
         "ownership": "observer panes own only the bounded tail, never the external agent",
         "completion_semantics": "exit, silence, or pane state never proves task success",
         "layout": {
             "workspace": (
-                "one DXK repo/dir <name> <identity> space per canonical repository "
-                "family (Git common dir real path); directories without Git metadata "
-                "group per directory"
+                "one DXK space per canonical repository family (Git common dir real "
+                "path); a configured display alias is the whole "
+                "label; directories without Git metadata group "
+                "per directory"
             ),
             "tab": (
-                "one DXK <agent>[ #issue] <session8> <key6> tab per task/provider "
-                "session, pane cwd = exact worktree"
+                "one <agent>[ #issue] <key6> tab per task/provider session, pane cwd "
+                "= exact worktree; labels are display only and never identity"
             ),
             "reuse": (
                 "exact v1.1 observer workspaces are matched first and reused "
-                "unchanged; nothing is migrated, renamed, moved or closed"
+                "unchanged; family spaces are claimed by identity token or label, "
+                "never renamed, moved or closed"
             ),
         },
         "observations": [asdict(item) for item in observations],
@@ -1075,7 +1130,7 @@ def _snapshot(
         "observers": observers,
     }
     if server == "not_running":
-        snapshot["next_step"] = START_SERVER_HINT
+        snapshot["next_step"] = start_server_hint(selection)
     return snapshot
 
 

@@ -119,10 +119,15 @@ def test_other_server_error_fails_closed() -> None:
         collect_panes(deps=FakeHerdr([], fail="internal").deps())
 
 
-def test_cli_exit_3_when_server_down(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_exit_3_when_server_down(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("DEVXKIT_HERDR_SESSION", raising=False)
+    monkeypatch.delenv("DEVXKIT_HERDR_CONFIG", raising=False)
     fake = FakeHerdr([], fail="server_not_running")
     monkeypatch.setattr("devxkit.herdr.distribution.default_herdr_deps", fake.deps)
     monkeypatch.setattr("devxkit.herdr.panes.default_herdr_deps", fake.deps)
-    result = CliRunner().invoke(app, ["herdr", "cockpit", "panes", "--json"])
+    result = CliRunner().invoke(
+        app, ["herdr", "cockpit", "panes", "--session", "default", "--json"]
+    )
     assert result.exit_code == 3
     assert json.loads(result.stdout)["server"] == "not_running"

@@ -95,6 +95,10 @@ upgrade updates unmodified managed skills and removes retired managed skills;
 unmanaged collisions or local edits are reported as conflicts and are never
 overwritten. `--json` provides the same diagnostics for automation.
 
+Installed skill copies are snapshots: upgrading DevXKit does not change them
+until `devxkit skills install` (or `export`) is run again. The packaged skills
+are the source; a catalog copy is only what was last installed.
+
 The source is always the installed DevXKit package. WorkstationKit or another workstation
 manager may invoke `devxkit skills export` during materialization instead of
 carrying a compatibility copy; consumers do not need a runtime path into a

@@ -178,9 +178,9 @@ def test_same_repo_worktrees_share_one_family_workspace(tmp_path: Path) -> None:
     assert fake.workspaces[0]["label"] == expected
     assert {p["cwd"] for p in fake.panes} == {str(linked), str(detached)}
     assert sorted(t["label"] for t in fake.tabs) == sorted(
-        (tab_label("codex", SID_A, "a" * 16, "26"), tab_label("codex", SID_B, "b" * 16, "26"))
+        (tab_label("codex", "a" * 16, "26"), tab_label("codex", "b" * 16, "26"))
     )
-    assert fake.tabs[0]["label"].startswith("DXK codex #26 ")
+    assert fake.tabs[0]["label"].startswith("codex #26 ")
     observer = result["observers"][0]
     assert observer["family"]["name"] == "example-api"
     assert observer["family"]["source"] == "git-family"
@@ -210,7 +210,7 @@ def test_sessions_in_one_non_repo_directory_share_a_standalone_space(
     assert [o["action"] for o in result["observers"]] == ["created", "created"]
     assert len(fake.workspaces) == 1 and len(fake.tabs) == 2
     assert fake.workspaces[0]["label"].startswith("DXK dir lab ")
-    assert fake.tabs[0]["label"].startswith("DXK codex ")
+    assert fake.tabs[0]["label"].startswith("codex ")
     assert "# " not in fake.tabs[0]["label"]  # no issue given
 
 
@@ -220,7 +220,7 @@ def test_auto_tab_is_renamed_to_the_first_target_label(tmp_path: Path) -> None:
     _sync(fake, [_obs(linked, pid=101, sid=SID_A, key="a" * 16)])
     rename = next(c for c in fake.calls if c[1:3] == ["tab", "rename"])
     assert rename[3] == "w1:t1"  # only the tab this sync just created
-    assert rename[4] == tab_label("codex", SID_A, "a" * 16, None)
+    assert rename[4] == tab_label("codex", "a" * 16, None)
     assert fake.tabs[0]["label"] == rename[4]  # rename took effect
     # the auto tab hosts the pane: no extra tab was created
     assert len(fake.tabs) == 1 and len(fake.panes) == 1
@@ -259,7 +259,7 @@ def test_duplicate_family_labels_are_refused(tmp_path: Path) -> None:
     ]
     result = _sync(fake, [_obs(linked, pid=101, sid=SID_A, key="a" * 16)])
     assert result["observers"][0]["action"] == "unresolved"
-    assert "several workspaces already carry the family label" in result["observers"][0]["note"]
+    assert "several workspaces already carry this family" in result["observers"][0]["note"]
     assert not any("create" in c or "run" in c for c in fake.calls)
 
 
@@ -306,7 +306,7 @@ def test_duplicate_tab_labels_are_refused(tmp_path: Path) -> None:
             "tokens": {"devxkit_family": family.identity},
         }
     ]
-    name = tab_label("codex", SID_A, "a" * 16, None)
+    name = tab_label("codex", "a" * 16, None)
     fake.tabs = [
         {"tab_id": "w1:t1", "workspace_id": "w1", "label": name},
         {"tab_id": "w1:t2", "workspace_id": "w1", "label": name},
@@ -324,7 +324,7 @@ def test_duplicate_tab_labels_are_refused(tmp_path: Path) -> None:
 def test_tab_with_matching_label_but_wrong_cwd_is_refused(tmp_path: Path) -> None:
     _main, linked, detached = _repo_with_worktrees(tmp_path)
     family = _family_of(linked)
-    name = tab_label("codex", SID_A, "a" * 16, None)
+    name = tab_label("codex", "a" * 16, None)
     fake = FakeHerdr()
     fake.workspaces = [
         {
@@ -391,12 +391,12 @@ def test_conflicting_targets_sharing_one_session_key_are_refused() -> None:
 
 
 def test_tab_labels_with_identical_session_prefixes_stay_distinct() -> None:
-    same_prefix = "0198a1b2-c3d4-7e5f-8a9b-000000000101"
-    one = tab_label("codex", same_prefix, "a" * 16, "26")
-    two = tab_label("codex", same_prefix, "b" * 16, "26")
+    one = tab_label("codex", "a" * 16, "26")
+    two = tab_label("codex", "b" * 16, "26")
     assert one != two  # the deterministic session key disambiguates the label
     assert one.split()[-1] != two.split()[-1]
-    assert tab_label("codex", same_prefix, "a" * 16, None) != one  # issue part is explicit
+    assert tab_label("codex", "a" * 16, None) != one  # issue part is explicit
+    assert one == "codex #26 aaaaaa"
 
 
 def test_issue_label_change_does_not_duplicate_observer(tmp_path: Path) -> None:
