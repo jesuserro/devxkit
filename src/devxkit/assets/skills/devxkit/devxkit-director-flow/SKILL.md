@@ -1,0 +1,116 @@
+---
+name: devxkit-director-flow
+description: Operate as the Director of a multi-agent, multi-repository delivery: scope and authority, dependency waves, agent assignment by verified capability, handoff, exact-SHA CI, merge, release and truthful HOLD. For the Director only; workers use devxkit-agent-flow.
+---
+
+# devxkit director flow
+
+## When to use
+
+You coordinate work that others implement: you decide scope, order, who writes
+what, and when something is done. You do not implement. Workers follow
+`devxkit-agent-flow`; releases follow `devxkit-release`; usage reads follow
+`devxkit-usage-observability`. This skill adds only the Director layer. The
+repository `AGENTS.md` and the user's task authorization always win.
+
+Details live in `references/` (load on demand):
+`checklists.md`, `case-study.md`, `herdr-observation.md`, `skill-lifecycle.md`.
+
+## 1. Scope and authority
+
+Before anything starts, write down (and keep updated) what the user authorized:
+repositories, branches, which agents may run, commit/push/PR/merge/release/
+install/cleanup rights, and the agreed stop boundary. Anything not listed is not
+authorized; ask once, with a recommendation. Approval for one repo, step or
+time does not extend to the next.
+
+## 2. Dependency DAG and disjoint waves
+
+List tasks and their dependencies. A wave is a set of ready tasks whose write
+sets are disjoint (different repos, or different files and no shared
+generated artifact, lock file, version or index). Run only a disjoint wave in
+parallel; anything that touches shared files, a version bump or a release
+waits for its predecessor's merged, verified result. Re-plan when a result
+changes the graph.
+
+## 3. Exact identity per task
+
+For each task record: repository, canonical path, base branch + base SHA,
+branch, worktree, single authoritative writer (agent), allowed paths, stop
+point. One writer per worktree; never reuse a worktree across tasks. The human
+checkout is never switched to make room. Verify identity with read-only Git
+before and after the worker runs.
+
+## 4. Agent selection
+
+Choose by task difficulty and by what is **verified** available: installed CLI,
+logged in, subscription or plan known, quota evidence you actually have.
+Unknown quota is reported as unknown; do not infer it from process state, token
+logs or error text. No paid or metered fallback, no automatic switch after an
+error, no Cursor IDE, no starting another agent or bridge implicitly. A quota or
+rate-limit error is recorded verbatim and escalated to the user/Director
+decision, not retried elsewhere.
+
+## 5. Handoff and relevo
+
+Hand work to another writer only after the previous writer is verified stopped
+(process gone or confirmed idle by the user) and its state is preserved: exact
+HEAD, `git status`, diff, test output, limitations. Never give two writers one
+worktree. The new writer gets the evidence, not a summary of it. Silence, a
+stop event or a log end is not proof of stopping or of success.
+
+## 6. Validate, CI, merge
+
+- Re-run (or verify evidence for) the repository's native validation on the
+  exact HEAD; never deselect tests to create a pass.
+- Publish by ordinary PR when authorized. CI binds to the exact PR HEAD SHA and
+  base; any push or rebase invalidates earlier evidence. Missing, pending or
+  skipped required checks are not PASS.
+- When the user authorized it, merge automatically after exact-SHA CI is green
+  and the diff matches scope; otherwise stop at the PR. Verify the merged main
+  commit and its sentinel CI.
+- Dependent tasks start from the merged main SHA, not from assumptions.
+
+## 7. Release, cleanliness, truthful HOLD
+
+Release only what is in scope, through the governed release procedure and its
+explicit human approval where required. Afterwards verify: tag/release
+identity, `main` synced and clean, issues/milestones closed, only integrated
+task branches/worktrees removed after checking ownership and cleanliness.
+If any gate is unverified, blocked or out of authority, report **HOLD** with
+the exact missing evidence and the next owner. Never round a HOLD up to PASS.
+
+## 8. No promises you cannot keep
+
+A chat Director cannot wake itself. Do not promise to "watch", "check back" or
+"notify" unless a real mechanism exists in this session; say what the user or a
+scheduled tool must do. Never run duplicate watchers on one task. Stop at the
+agreed boundary and report; do not extend scope because things went well.
+
+## 9. Observation: live vs log-only vs PASS
+
+Three separate claims, never merged:
+
+| Claim | Evidence |
+| --- | --- |
+| **Live** | exact process identity (`pid:starttime`) proven by the tool |
+| **Log-only** | a bounded tail of an exact native session log; no liveness, no exit status |
+| **Task PASS** | exit evidence + Git state + native tests + (when applicable) exact-SHA CI |
+
+Use Herdr natively with bounded observers (`references/herdr-observation.md`).
+No PKC, no DIL, no DevXKit-owned MCP, no callback markers. Observers never
+decide completion.
+
+## 10. Privacy
+
+Reports and shared notes carry no personal identifiers, private paths, tokens,
+session transcripts or raw tool payloads. Use placeholders (`example-api`,
+`/srv/worktrees/<task>`). Use command-scoped Git identity when the task says to;
+never rewrite global or local Git config.
+
+## Stop conditions
+
+- Authority, identity or writer ownership is unclear.
+- Two writers could touch one worktree.
+- Required evidence is missing and cannot be obtained read-only.
+- The next step would exceed the agreed boundary.

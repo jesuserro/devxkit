@@ -164,3 +164,26 @@ def test_current_catalog_help_effects_and_legacy():
     assert {"codex", "claude", "opencode", "cursor", "nix", "neon", "vercel"} <= {
         x.id for x in catalog.cli
     }
+
+
+def test_director_flow_skill_is_packaged_with_references_and_privacy_safe() -> None:
+    import re
+
+    from devxkit.assets import skills_root
+
+    root = skills_root() / "devxkit" / "devxkit-director-flow"
+    skill = (root / "SKILL.md").read_text()
+    assert skill.startswith("---\nname: devxkit-director-flow\n")
+    lowered = skill.lower()
+    for phrase in ("dependency dag", "no paid", "cursor ide", "exact", "hold", "log-only"):
+        assert phrase in lowered
+    references = {p.name for p in (root / "references").glob("*.md")}
+    assert references == {
+        "checklists.md",
+        "case-study.md",
+        "herdr-observation.md",
+        "skill-lifecycle.md",
+    }
+    for path in [root / "SKILL.md", *(root / "references").glob("*.md")]:
+        text = path.read_text()
+        assert not re.search(r"/home/|/Users/|@[\w.-]+\.\w+|ghp_|sk-", text), path

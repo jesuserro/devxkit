@@ -127,7 +127,7 @@ unproven binding, `4` follow timeout, `130` interrupted. Never reads stdin,
 needs no TTY, sends no signals, spawns no processes. Diagnostics go to stderr
 prefixed `[agent-tail]`; stdout is assistant text only.
 
-## `devxkit agent tail claude` (historical; explicit-session log follow)
+## `devxkit agent tail claude` (historical read; explicit-session log-only follow)
 
 ```text
 devxkit agent tail claude (--latest | --session UUID) [--lines N] [--cwd DIR] [--claude-home DIR]
@@ -188,7 +188,7 @@ by key names/types only (no values): assistant records carry `type`,
 `isSidechain`, `cwd`, `sessionId`, `message` and are appended one content
 block per line. Tests use synthetic sessions only.
 
-## `devxkit agent tail opencode` (historical sessions only)
+## `devxkit agent tail opencode` (historical read; explicit-session log-only `--watch`)
 
 ```text
 devxkit agent tail opencode (--latest | --session ses_ID) [--lines N]
@@ -251,7 +251,8 @@ means the task completed**; OpenCode historical DB has no `task_complete`
 stop signal comparable to Codex follow-log.
 
 Supported agent kinds for `tail`: `codex` (live/historical), `claude`
-(historical plus explicit-session `--follow-log`) and `opencode` (historical). **Cursor is not supported and fails closed (exit 2)**:
+(historical plus explicit-session log-only `--follow-log`) and `opencode` (historical
+plus bounded log-only `--watch`). Claude and OpenCode never prove a live process. **Cursor is not supported and fails closed (exit 2)**:
 its transcripts (`role`/`message.content` keys) carry no exact cwd/session
 metadata in their rows, so no strong mapping to a project exists; no support is
 faked.

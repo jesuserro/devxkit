@@ -96,6 +96,8 @@ check "devxkit agent capabilities --json" 0 devxkit agent capabilities --json
 check "devxkit skills list" 0 devxkit skills list
 check "devxkit skills show devxkit-agent-flow" 0 devxkit skills show devxkit-agent-flow
 expect "Agent selection and relevo"
+check "devxkit skills show devxkit-director-flow" 0 devxkit skills show devxkit-director-flow
+expect "Dependency DAG and disjoint waves"
 check "devxkit catalog json" 0 devxkit catalog json
 expect '"generator": "devxkit catalog"'
 check "devxkit catalog export html" 0 devxkit catalog export "$W/devxkit-catalog.html"
