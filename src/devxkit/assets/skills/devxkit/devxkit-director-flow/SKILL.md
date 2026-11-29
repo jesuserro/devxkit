@@ -8,7 +8,9 @@ description: Operate as the Director of a multi-agent, multi-repository delivery
 ## When to use
 
 You coordinate work that others implement: you decide scope, order, who writes
-what, and when something is done. You do not implement. Workers follow
+what, and when something is done. Delegate substantive implementation;
+small, scoped integration corrections may be made by the Director after
+exclusive ownership is verified. Workers follow
 `devxkit-agent-flow`; releases follow `devxkit-release`; usage reads follow
 `devxkit-usage-observability`. This skill adds only the Director layer. The
 repository `AGENTS.md` and the user's task authorization always win.
@@ -20,9 +22,9 @@ Details live in `references/` (load on demand):
 
 Before anything starts, write down (and keep updated) what the user authorized:
 repositories, branches, which agents may run, commit/push/PR/merge/release/
-install/cleanup rights, and the agreed stop boundary. Anything not listed is not
-authorized; ask once, with a recommendation. Approval for one repo, step or
-time does not extend to the next.
+install/cleanup rights, and the agreed stop boundary. Exercise granted
+authority without repeated confirmation. Ask once with a recommendation only
+when an essential action exceeds that scope or needs human intervention.
 
 ## 2. Dependency DAG and disjoint waves
 
@@ -46,16 +48,17 @@ before and after the worker runs.
 Choose by task difficulty and by what is **verified** available: installed CLI,
 logged in, subscription or plan known, quota evidence you actually have.
 Unknown quota is reported as unknown; do not infer it from process state, token
-logs or error text. No paid or metered fallback, no automatic switch after an
-error, no Cursor IDE, no starting another agent or bridge implicitly. A quota or
-rate-limit error is recorded verbatim and escalated to the user/Director
-decision, not retried elsewhere.
+logs or error text. No paid or metered fallback, no Cursor IDE, no implicit
+second writer or bridge. On a confirmed quota or rate-limit stop, record the
+error safely and select another authorized worker if available. The Director
+may make that decision autonomously within the granted scope; otherwise HOLD.
 
 ## 5. Handoff and relevo
 
 Hand work to another writer only after the previous writer is verified stopped
-(process gone or confirmed idle by the user) and its state is preserved: exact
-HEAD, `git status`, diff, test output, limitations. Never give two writers one
+(exit verified or an explicitly relinquished writer reservation with no
+active write-capable process) and its state is preserved: exact
+HEAD, `git status`, diff, test output, limitations. Never give two concurrent writers one
 worktree. The new writer gets the evidence, not a summary of it. Silence, a
 stop event or a log end is not proof of stopping or of success.
 

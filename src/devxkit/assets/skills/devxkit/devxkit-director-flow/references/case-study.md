@@ -17,14 +17,14 @@ three; release only `tool-core`; do not install or touch the live workstation.
    the writer was alive or done.
 4. **Stop and handoff.** The core writer hit a rate-limit error. The Director
    recorded the exact message, confirmed the process had exited, preserved
-   HEAD/status/diff, and with user approval handed the unchanged scope to
+   HEAD/status/diff, and within the user's existing authorization handed the unchanged scope to
    another verified agent in the same worktree (never concurrently).
 5. **Validation.** Native five-command gate on the exact HEAD; PR opened; CI
    ran on that SHA. A later fixup commit invalidated the first CI run, so the
    Director waited for the new run on the new SHA before merging.
 6. **Merge and release.** Merge authorized and done after green exact-SHA CI;
    main sentinel verified. The release plan was read first; publication used
-   the governed procedure with the human's explicit approval.
+   the governed procedure within the user's existing release authorization.
 7. **Wave 2.** `tool-config` started from the released version, bumped the pin,
    validated, merged. Its live activation was out of authority.
 8. **Close.** Integrated worktrees removed after ownership and cleanliness
