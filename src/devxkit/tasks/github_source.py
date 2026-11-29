@@ -319,3 +319,7 @@ def _checks_for(repo: str, sha: str, fetch: Fetcher) -> dict[str, object]:
     else:
         status = "unknown"
     return {**base, "status": status, "total": total, "counts": dict(sorted(counts.items()))}
+
+
+# Public name for callers that read exact-head check evidence for one commit.
+exact_head_checks = _checks_for

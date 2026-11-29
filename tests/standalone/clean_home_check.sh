@@ -245,6 +245,16 @@ expect '"reservation": null'
 [[ ! -e "$W/route-state" ]] && { pass=$((pass + 1)); echo "PASS    route dry paths created no state"; } ||
 	{ fail=$((fail + 1)); echo "FAIL    route dry paths created state"; }
 
+# --- ecosystem snapshot (explicit inventory; offline; creates no state) -------
+printf 'schema_version = 1\n\n[[repos]]\nname = "consumer"\npath = "%s"\n\n[[repos]]\nname = "ghost"\npath = "%s"\n' "$W/delivery-consumer" "$W/no-such-repo" >"$W/eco-repos.toml"
+check "ecosystem status reports a partial snapshot offline" 3 bash -c 'cd "$0" && devxkit ecosystem status --inventory "$1" --evidence-dir "$2" --ledger-dir "$3" --route-state-dir "$4" --json' "$W/delivery-consumer" "$W/eco-repos.toml" "$W/eco-ci" "$W/eco-ledger" "$W/eco-route"
+expect '"kind": "ecosystem_snapshot"'
+expect '"network": false'
+expect '"status": "skipped"'
+[[ ! -e "$W/eco-ci" && ! -e "$W/eco-ledger" && ! -e "$W/eco-route" ]] && { pass=$((pass + 1)); echo "PASS    ecosystem status created no state"; } ||
+	{ fail=$((fail + 1)); echo "FAIL    ecosystem status created state"; }
+check "ecosystem status refuses a missing inventory" 2 bash -c 'cd "$0" && devxkit ecosystem status --inventory "$1"' "$W/delivery-consumer" "$W/absent-repos.toml"
+
 # --- simulated GitNexus (native status + analyze writing repoPath) ----------
 cat >"$W/bin/gitnexus" <<'GNX'
 #!/usr/bin/env bash

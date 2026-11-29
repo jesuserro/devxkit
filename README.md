@@ -144,6 +144,10 @@ bytes without changing the workstation catalog.
   worker receipts) with deterministic event IDs, private SQLite checkpoints and
   a single recording handler; no daemon and no automatic actions
   ([details](docs/events.md)).
+- `devxkit ecosystem status` — read-only typed snapshot over the explicit repo
+  inventory: repo/branch/HEAD, declared vs tag vs installed version, local CI vs
+  hosted checks, ownership and host agent processes, each with status and
+  timestamp; offline by default ([details](docs/ecosystem.md)).
 - `devxkit route plan|claim|handoff|status` — pure route selection from a
   declared per-project policy, installed CLIs and quota evidence (no launch, no
   paid fallback), plus an explicit private worktree reservation with
