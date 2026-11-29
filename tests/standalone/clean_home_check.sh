@@ -153,6 +153,23 @@ check "usage quota unknown provider is honest" 0 bash -c 'cd "$0" && devxkit age
 expect '"read_only": true'
 expect '"status": "unknown"'
 
+# --- task inventory (simulated gh: read-only GET, no network) --------------
+cat >"$W/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  *"--method GET"*"/repos/o/r/issues/2/dependencies/blocked_by"*)
+    echo '[[{"number":1,"state":"open","repository_url":"https://api.github.com/repos/o/r"}]]' ;;
+  *"--method GET"*"/repos/o/r/issues"*)
+    echo '[[{"number":1,"state":"open","title":"A","issue_dependencies_summary":{"total_blocked_by":0}},{"number":2,"state":"open","title":"B","issue_dependencies_summary":{"total_blocked_by":1}}]]' ;;
+  *) echo "unexpected gh call: $*" >&2; exit 9 ;;
+esac
+GH
+chmod +x "$W/bin/gh"
+check "task plan read-only dependency waves" 0 bash -c 'cd "$0" && devxkit task plan --repo o/r --json' "$W/delivery-consumer"
+expect '"kind": "task_plan"'
+expect '"read_only": true'
+expect '"o/r#2"'
+
 # --- simulated GitNexus (native status + analyze writing repoPath) ----------
 cat >"$W/bin/gitnexus" <<'GNX'
 #!/usr/bin/env bash

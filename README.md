@@ -133,6 +133,9 @@ bytes without changing the workstation catalog.
 - `devxkit delivery status` — exact-HEAD validation/CI/release readiness with
   explicit `ready` / `not_ready` / `unknown`; static config never implies
   executed local tests; network contact is opt-in via `--ci`.
+- `devxkit task list|plan` — read-only GitHub-backed task inventory, native
+  dependency DAG and ready/blocked/unknown states
+  ([details](docs/task-engine.md)).
 - `devxkit ci plan|run|status` — exact-revision local validation of the committed
   project contract with private evidence; a local PASS is never a hosted check
   ([details](docs/local-ci.md)).
