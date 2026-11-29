@@ -1,0 +1,60 @@
+# Continuity and recovery (private checkpoint)
+
+A chat Director cannot wake itself, keep a background watcher alive or promise
+to "check back". Continuity therefore rests on **durable, private evidence that
+a later session can re-read**, never on a promise. Nothing here is a daemon.
+
+## Private checkpoint
+
+Keep one owner-only JSON file (`0600`, in a `0700` directory outside every
+worktree, e.g. under `${XDG_STATE_HOME:-~/.local/state}/devxkit/director/`),
+rewritten atomically (temp file, fsync, rename). Contents, all exact and none
+inferred:
+
+- authorization: repositories, agents allowed, commit/push/PR/merge/release/
+  install/cleanup rights, stop boundary
+- stable release and merged `main` SHA; active issue, branch, worktree path
+- active agent identity: worker name, provider, model, session id
+- active process identity: `pid:starttime` (plus boot id) and its cwd, or
+  `null` when no process is running
+- phase and the exact next gate (what evidence closes it)
+- reviewed HEAD (full SHA) and where the local-CI evidence lives
+- pending tasks and their dependency order
+- last-updated timestamp
+
+It holds no tokens, transcripts, prompts or raw tool payloads. Update it
+*before* starting a worker and *after* each verified gate; a stale checkpoint is
+a hypothesis to re-verify, not a fact.
+
+## Recovery after an interrupted session
+
+Re-read, in this order, and trust only what is re-proven:
+
+1. Checkpoint → what was intended.
+2. Git: `git rev-parse HEAD`, branch, `git status`, worktree list. Compare with
+   the reviewed HEAD; any difference is an explicit finding.
+3. Process identity: `devxkit route status` and `devxkit agent status`. A
+   writer is live only when `pid` and `starttime` (and cwd/provider) match; a
+   missing, reused or zombie pid means the recorded writer is gone; an
+   unreadable entry means **unknown → HOLD**.
+4. Exact-head local CI: `devxkit ci status` (evidence must name the current
+   HEAD, tree and config) and, when authorized, hosted checks for that SHA.
+5. Event evidence: `devxkit event status` / `poll` for recorded CI, task and
+   worker-receipt observations. A worker receipt is a self-report: it is
+   evidence to verify, never a PASS and never proof the writer stopped.
+
+Then decide: continue, hand off, or HOLD. Never start a second writer to "see
+what happens", and never transfer a worktree while the previous write-capable
+process may still be running.
+
+## Routing and ownership commands
+
+- `devxkit route plan` ranks declared providers from installed-CLI and quota
+  evidence (unknown/stale quota is never claimed available; no paid fallback).
+  It launches nothing and creates no reservation.
+- `devxkit route claim` (dry run by default) records the one writer of a
+  worktree after verifying its live process identity, exact cwd, exact checkout
+  and HEAD; `route handoff` transfers only when the previous process is proven
+  gone, preserving dirty evidence and never resetting or stashing.
+- A reservation is cooperative private state. It makes a duplicate writer
+  visible and refusable; it is not task PASS and not an OS lock.

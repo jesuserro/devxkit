@@ -10,8 +10,9 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
-[DevXKit v1.5.0](v1.5.0-candidate.md) is the current release candidate in the
+[DevXKit v1.6.0](v1.6.0-candidate.md) is the current release candidate in the
 source tree; its note does not claim publication, CI, or consumer activation.
+[DevXKit v1.5.0](v1.5.0-candidate.md) is the preceding event-runner candidate note.
 [DevXKit v1.4.0](v1.4.0-candidate.md) is the preceding task-engine candidate note.
 [DevXKit v1.3.0](v1.3.0-candidate.md) is the preceding usage-intelligence candidate note.
 [DevXKit v1.2.0](v1.2.0-candidate.md) is the preceding local-CI candidate note.

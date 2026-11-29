@@ -1,0 +1,331 @@
+"""``devxkit route``: evidence-driven route plan, status and explicit claim/handoff."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import stat
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+
+from devxkit.agent import usage_quota
+from devxkit.agent.observability import ProcFS
+from devxkit.output import JSON_OUTPUT_OPTION, echo_json
+
+from . import reservation
+from .policy import COMPLEXITIES, PROVIDERS, PolicyError, RoutingPolicy, load_policy
+from .selection import CLI_COMMAND, PLAN_SCHEMA_VERSION, select_route
+
+app = typer.Typer(
+    help="Evidence-driven route plan and explicit worktree ownership; launches nothing.",
+    no_args_is_help=True,
+)
+
+MAX_QUOTA_FILE_BYTES = 1024 * 1024
+EXIT_REFUSED = 1
+EXIT_HOLD = 3
+PLAN_CLAIM = (
+    "A route plan is a pure selection from declared policy and observed evidence. It "
+    "launches nothing, creates no reservation and is not a claim of task success."
+)
+
+WorktreeOption = Annotated[
+    Path | None, typer.Option("--worktree", help="Exact worktree root (default: cwd).")
+]
+PolicyOption = Annotated[
+    Path | None,
+    typer.Option("--policy", help="TOML with [devxkit.routing] (default: ./.project.toml)."),
+]
+StateOption = Annotated[
+    Path | None,
+    typer.Option("--state-dir", help="Private reservation base (default: XDG state dir)."),
+]
+ConfirmOption = Annotated[
+    bool, typer.Option("--confirm", help="Write the reservation. Default is a dry run.")
+]
+ExpectedHeadOption = Annotated[
+    str | None, typer.Option("--expected-head", help="Full 40-hex HEAD the checkout must be on.")
+]
+
+
+def _procfs() -> ProcFS:
+    return ProcFS()
+
+
+def _worktree(path: Path | None) -> Path:
+    return (path or Path.cwd()).expanduser()
+
+
+def _policy(policy: Path | None, worktree: Path) -> RoutingPolicy:
+    try:
+        return load_policy(policy.expanduser() if policy else worktree / ".project.toml")
+    except PolicyError as error:
+        typer.echo(json.dumps({"outcome": "refused", "reasons": [f"policy: {error}"]}), err=True)
+        raise typer.Exit(code=EXIT_REFUSED) from None
+
+
+def _emit(payload: dict[str, Any], json_output: bool) -> None:
+    if json_output:
+        echo_json(payload)
+        return
+    typer.echo(f"{payload.get('action', 'route')}: {payload.get('outcome')}")
+    for key in ("reasons", "dry_run", "wrote"):
+        if key in payload:
+            typer.echo(f"  {key}: {payload[key]}")
+    typer.echo(json.dumps(payload.get("detail") or {}, indent=2, sort_keys=True))
+
+
+def _refused(action: str, refusal: reservation.Refusal, json_output: bool) -> None:
+    payload = {
+        "schema_version": reservation.RESERVATION_SCHEMA_VERSION,
+        "action": action,
+        "outcome": "hold" if refusal.hold else "refused",
+        "wrote": False,
+        "reasons": refusal.reasons,
+        "detail": refusal.detail,
+    }
+    _emit(payload, json_output)
+    raise typer.Exit(code=EXIT_HOLD if refusal.hold else EXIT_REFUSED)
+
+
+def _read_quota_file(path: Path, stale_after: int) -> dict[str, dict[str, Any] | None]:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_QUOTA_FILE_BYTES:
+        raise typer.BadParameter("quota file must be a regular file under 1 MiB")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        generated = datetime.strptime(payload["generated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=UTC
+        )
+        age = time.time() - generated.timestamp()
+    except (KeyError, TypeError, ValueError):
+        age = float("inf")
+    out: dict[str, dict[str, Any] | None] = {}
+    for entry in payload.get("providers", []):
+        if isinstance(entry, dict) and isinstance(entry.get("quota"), dict):
+            quota = entry["quota"]
+            if age > stale_after:
+                quota = {
+                    "status": "unknown",
+                    "reason": "quota file is older than --stale-after or has no generated_at",
+                    "windows": [],
+                }
+            out[str(entry.get("provider"))] = quota
+    return out
+
+
+@app.command("plan")
+def plan_command(
+    complexity: Annotated[
+        str, typer.Option("--complexity", help="Task complexity: low, medium or high.")
+    ] = "medium",
+    capability: Annotated[
+        list[str] | None, typer.Option("--capability", help="Required capability (repeatable).")
+    ] = None,
+    worktree: WorktreeOption = None,
+    policy: PolicyOption = None,
+    state_dir: StateOption = None,
+    claude_log: Annotated[
+        Path | None, typer.Option("--claude-log", help="Explicit Claude stream-json log.")
+    ] = None,
+    quota_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--quota-file", help="Saved `agent usage quota --json` (bounded, age-checked)."
+        ),
+    ] = None,
+    timeout: Annotated[
+        float, typer.Option("--timeout", min=1, max=usage_quota.MAX_TIMEOUT_SECONDS)
+    ] = usage_quota.DEFAULT_TIMEOUT_SECONDS,
+    stale_after: Annotated[
+        int, typer.Option("--stale-after", min=1)
+    ] = usage_quota.DEFAULT_STALE_AFTER_SECONDS,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Rank declared providers/models from installed-CLI and quota evidence (read-only)."""
+    if complexity not in COMPLEXITIES:
+        raise typer.BadParameter(f"complexity must be one of: {', '.join(COMPLEXITIES)}")
+    root = _worktree(worktree)
+    declared = _policy(policy, root)
+    providers = tuple(p for p in PROVIDERS if any(c.provider == p for c in declared.candidates))
+    cli_evidence = {}
+    for provider in providers:
+        found = shutil.which(CLI_COMMAND[provider])
+        cli_evidence[provider] = {"installed": found is not None, "path": found}
+    quota: dict[str, dict[str, Any] | None]
+    if quota_file is not None:
+        quota = _read_quota_file(quota_file, stale_after)
+        quota_source = "saved inventory file"
+    else:
+        inventory = usage_quota.build_inventory(
+            providers=providers,
+            claude_log=claude_log,
+            timeout=timeout,
+            stale_after=stale_after,
+            root=None,
+        )
+        quota = {entry["provider"]: entry["quota"] for entry in inventory["providers"]}
+        quota_source = "usage_quota native probes (no model turn, no credential read)"
+    capabilities = frozenset(capability or [])
+    cli_view = {p: {"installed": v["installed"]} for p, v in cli_evidence.items()}
+    plan = select_route(
+        declared, complexity=complexity, capabilities=capabilities, cli=cli_view, quota=quota
+    )
+    ownership: dict[str, Any] | None = None
+    try:
+        wt = reservation.worktree_identity(root)
+        base = state_dir or reservation.default_state_base()
+        existing = reservation.read_reservation(base, wt["key"])
+        ownership = {
+            "worktree_reserved": existing is not None,
+            "reservation": reservation._summary(existing) if existing else None,
+        }
+    except reservation.Refusal as refusal:
+        ownership = {"unavailable": refusal.reasons}
+    payload = {
+        "schema_version": PLAN_SCHEMA_VERSION,
+        "generator": "devxkit route plan",
+        "read_only": True,
+        "claim": PLAN_CLAIM,
+        "quota_source": quota_source,
+        "cli": {p: v["path"] for p, v in cli_evidence.items()},
+        "launch_plan": {
+            "launched": False,
+            "reservation_created": False,
+            "next": "start the chosen worker explicitly, then `devxkit route claim --pid`",
+        },
+        "ownership": ownership,
+        **plan,
+    }
+    if json_output:
+        echo_json(payload)
+    else:
+        typer.echo(f"Route plan (read-only): complexity={complexity}")
+        selected = plan["selected"]
+        typer.echo(
+            f"  selected: {selected['provider']}/{selected['model']} [{selected['tier']}]"
+            if selected
+            else "  selected: none (no fallback)"
+        )
+        for entry in plan["ranked"]:
+            typer.echo(
+                f"  rank {entry['rank']}: {entry['provider']}/{entry['model']} {entry['tier']}"
+            )
+        for entry in plan["excluded"]:
+            typer.echo(
+                f"  excluded {entry['provider']}/{entry['model']}: {', '.join(entry['reasons'])}"
+            )
+    if plan["selected"] is None:
+        raise typer.Exit(code=EXIT_REFUSED)
+
+
+@app.command("status")
+def status_command(
+    worktree: WorktreeOption = None,
+    state_dir: StateOption = None,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Show the durable reservation/handoff record and current process evidence (read-only)."""
+    try:
+        payload = reservation.status(
+            _worktree(worktree), state_dir or reservation.default_state_base(), _procfs()
+        )
+    except reservation.Refusal as refusal:
+        _refused("status", refusal, json_output)
+        return
+    if json_output:
+        echo_json(payload)
+        return
+    held = payload["reservation"]
+    typer.echo(f"Worktree {payload['worktree']['path']} @ {payload['worktree']['head'][:12]}")
+    if held is None:
+        typer.echo("  no reservation recorded")
+    else:
+        typer.echo(
+            f"  owner {held['worker']} ({held['provider']}/{held['model']}) task #{held['task']} "
+            f"process {payload['owner_process']['verdict']}:{payload['owner_process']['kind']}"
+        )
+
+
+@app.command("claim")
+def claim_command(
+    task: Annotated[int, typer.Option("--task", min=1, help="Task (issue) number.")],
+    worker: Annotated[str, typer.Option("--worker", help="Worker identity.")],
+    provider: Annotated[str, typer.Option("--provider", help="codex|claude|opencode|cursor.")],
+    model: Annotated[str, typer.Option("--model", help="Model declared in the policy.")],
+    pid: Annotated[int, typer.Option("--pid", min=2, help="Already-running worker process.")],
+    expected_head: ExpectedHeadOption = None,
+    worktree: WorktreeOption = None,
+    policy: PolicyOption = None,
+    state_dir: StateOption = None,
+    confirm: ConfirmOption = False,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Reserve the worktree for one verified live worker process (dry run by default)."""
+    root = _worktree(worktree)
+    try:
+        payload = reservation.claim(
+            root,
+            state_dir or reservation.default_state_base(),
+            _policy(policy, root),
+            _procfs(),
+            task=task,
+            worker=worker,
+            provider=provider,
+            model=model,
+            pid=pid,
+            expected_head=expected_head,
+            confirm=confirm,
+        )
+    except reservation.Refusal as refusal:
+        _refused("claim", refusal, json_output)
+        return
+    _emit(payload, json_output)
+
+
+@app.command("handoff")
+def handoff_command(
+    to_worker: Annotated[str, typer.Option("--to-worker")],
+    to_provider: Annotated[str, typer.Option("--to-provider")],
+    to_model: Annotated[str, typer.Option("--to-model")],
+    to_pid: Annotated[int, typer.Option("--to-pid", min=2)],
+    expected_head: ExpectedHeadOption = None,
+    allow_dirty: Annotated[
+        bool,
+        typer.Option("--allow-dirty", help="Hand over a dirty worktree, preserving its evidence."),
+    ] = False,
+    previous_receipt: Annotated[
+        Path | None,
+        typer.Option("--previous-receipt", help="Self-report receipt; recorded, never authority."),
+    ] = None,
+    worktree: WorktreeOption = None,
+    policy: PolicyOption = None,
+    state_dir: StateOption = None,
+    confirm: ConfirmOption = False,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Transfer the reservation after the previous writer is proven gone (dry run by default)."""
+    root = _worktree(worktree)
+    try:
+        payload = reservation.handoff(
+            root,
+            state_dir or reservation.default_state_base(),
+            _policy(policy, root),
+            _procfs(),
+            to_worker=to_worker,
+            to_provider=to_provider,
+            to_model=to_model,
+            to_pid=to_pid,
+            expected_head=expected_head,
+            allow_dirty=allow_dirty,
+            previous_receipt=previous_receipt,
+            confirm=confirm,
+        )
+    except reservation.Refusal as refusal:
+        _refused("handoff", refusal, json_output)
+        return
+    _emit(payload, json_output)

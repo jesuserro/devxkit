@@ -144,6 +144,10 @@ bytes without changing the workstation catalog.
   worker receipts) with deterministic event IDs, private SQLite checkpoints and
   a single recording handler; no daemon and no automatic actions
   ([details](docs/events.md)).
+- `devxkit route plan|claim|handoff|status` — pure route selection from a
+  declared per-project policy, installed CLIs and quota evidence (no launch, no
+  paid fallback), plus an explicit private worktree reservation with
+  process-identity-checked handoff ([details](docs/routing.md)).
 
 ## Portable verification contracts
 

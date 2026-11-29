@@ -20,6 +20,7 @@ from .playwright.cli import app as playwright_app
 from .profile import app as profile_app
 from .project import app as project_app
 from .release.cli import app as release_app
+from .routing.cli import app as route_app
 from .serena import app as serena_app
 from .skills.cli import app as skills_app
 from .tasks.cli import app as tasks_app
@@ -41,6 +42,7 @@ app.add_typer(playwright_app, name="playwright")
 app.add_typer(profile_app, name="profile")
 app.add_typer(project_app, name="project")
 app.add_typer(release_app, name="release")
+app.add_typer(route_app, name="route")
 app.add_typer(serena_app, name="serena")
 app.add_typer(skills_app, name="skills")
 app.add_typer(tasks_app, name="task")

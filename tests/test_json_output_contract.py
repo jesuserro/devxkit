@@ -263,3 +263,28 @@ def test_event_status_json_contract(tmp_path: Path, monkeypatch) -> None:
     assert data["generator"] == "devxkit event status"
     assert data["found"] is False
     assert data["read_only"] is True
+
+
+def test_route_status_and_plan_json_contract(tmp_path: Path, monkeypatch) -> None:
+    from tests.test_ci_runner import make_repo
+    from tests.test_routing import POLICY_TOML
+
+    root, _head = make_repo(tmp_path, ["true"])
+    monkeypatch.chdir(root)
+    state = tmp_path / "route-state"
+    status = runner.invoke(app, ["route", "status", "--state-dir", str(state), "--json"])
+    data = _assert_clean_json_stdout(status)
+    assert data["reservation"] is None
+    assert not state.exists()
+    policy = tmp_path / "policy.toml"
+    policy.write_text(POLICY_TOML)
+    inventory = tmp_path / "inventory.json"
+    inventory.write_text('{"generated_at": "2000-01-01T00:00:00Z", "providers": []}')
+    plan = runner.invoke(
+        app,
+        ["route", "plan", "--policy", str(policy), "--quota-file", str(inventory), "--json"],
+    )
+    plan_data = _assert_clean_json_stdout(plan, exit_code=plan.exit_code)
+    assert plan_data["generator"] == "devxkit route plan"
+    assert plan_data["read_only"] is True
+    assert plan_data["fallback"] is None

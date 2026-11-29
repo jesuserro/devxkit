@@ -13,9 +13,15 @@
 - [ ] One observer at most, bounded, labelled with the task
 
 ## Handoff (relevo)
-- [ ] Previous writer verified stopped
+- [ ] Previous writer verified stopped (process identity proven gone; unreadable = HOLD)
+- [ ] `devxkit route claim` / `handoff` run dry first; reservation matches worktree, task, HEAD
 - [ ] HEAD, status, diff, test output preserved verbatim
 - [ ] New writer receives evidence and the unchanged scope
+
+## Recovery after an interrupted session
+- [ ] Private checkpoint re-read; Git HEAD/status compared with the reviewed HEAD
+- [ ] Writer liveness re-proven by `pid:starttime`; exact-head CI and event evidence re-read
+- [ ] No promise to watch or notify; unknowns stated as HOLD
 
 ## Integration
 - [ ] Diff reviewed against scope; nothing unrelated

@@ -16,7 +16,8 @@ exclusive ownership is verified. Workers follow
 repository `AGENTS.md` and the user's task authorization always win.
 
 Details live in `references/` (load on demand):
-`checklists.md`, `case-study.md`, `herdr-observation.md`, `skill-lifecycle.md`.
+`checklists.md`, `case-study.md`, `continuity.md`, `herdr-observation.md`,
+`skill-lifecycle.md`.
 
 ## 1. Scope and authority
 
@@ -52,12 +53,16 @@ logs or error text. No paid or metered fallback, no Cursor IDE, no implicit
 second writer or bridge. On a confirmed quota or rate-limit stop, record the
 error safely and select another authorized worker if available. The Director
 may make that decision autonomously within the granted scope; otherwise HOLD.
+`devxkit route plan` gives the evidence-ranked, policy-bounded candidate list
+(unverified quota ranks below verified; costly Cursor stays excluded without an
+explicit cost policy); it launches nothing.
 
 ## 5. Handoff and relevo
 
 Hand work to another writer only after the previous writer is verified stopped
-(exit verified or an explicitly relinquished writer reservation with no
-active write-capable process) and its state is preserved: exact
+(exit verified, or its recorded `pid:starttime` proven missing/reused through
+`devxkit route status`; an unreadable process entry is HOLD, and a relinquish
+flag, log or receipt alone is never enough) and its state is preserved: exact
 HEAD, `git status`, diff, test output, limitations. Never give two concurrent writers one
 worktree. The new writer gets the evidence, not a summary of it. Silence, a
 stop event or a log end is not proof of stopping or of success.
@@ -87,7 +92,9 @@ the exact missing evidence and the next owner. Never round a HOLD up to PASS.
 
 A chat Director cannot wake itself. Do not promise to "watch", "check back" or
 "notify" unless a real mechanism exists in this session; say what the user or a
-scheduled tool must do. Never run duplicate watchers on one task. Stop at the
+scheduled tool must do. Continuity is a private checkpoint plus re-verifiable
+evidence (process identity, Git exact head, local CI, event ledger), described
+in `references/continuity.md`; recover from that, never from a promise. Never run duplicate watchers on one task. Stop at the
 agreed boundary and report; do not extend scope because things went well.
 
 ## 9. Observation: live vs log-only vs PASS
