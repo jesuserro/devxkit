@@ -43,8 +43,21 @@ def declared_path_is_safe(path: str) -> bool:
 # An SSH *alias*, never connection details: no "@", ":", "/", spaces or
 # option syntax can appear in a string matching this.
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_PROFILE_KEYS_LOCAL = {"name", "transport", "path"}
-_PROFILE_KEYS_SSH = {"name", "transport", "path", "host"}
+_PROFILE_KEYS_LOCAL = {"name", "transport", "path", "repo"}
+_PROFILE_KEYS_SSH = {"name", "transport", "path", "repo", "host"}
+# Declared GitHub identity of the checkout: exactly ``owner/repo``, compared
+# case-insensitively after normalization with the execution host's own origin.
+_REPO_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
+
+
+def normalize_repo(value: str) -> str | None:
+    """Canonical comparison form of a GitHub ``owner/repo`` slug, or None."""
+    if not _REPO_RE.fullmatch(value):
+        return None
+    name = value.split("/", 1)[1]
+    if name in (".", "..") or name.endswith(".git"):
+        return None
+    return value.lower()
 
 
 class WorkersPolicyError(ValueError):
@@ -57,6 +70,7 @@ class WorkerProfile:
     transport: str
     path: str
     host: str | None
+    repo: str
 
     @property
     def is_ssh(self) -> bool:
@@ -90,6 +104,13 @@ def _profile(raw: Any, index: int) -> WorkerProfile:
             f"{where}.path must be an absolute POSIX path of [A-Za-z0-9._-] "
             "segments without spaces, shell metacharacters or '.'/'..' traversal"
         )
+    repo_raw = raw.get("repo")
+    repo = normalize_repo(repo_raw) if isinstance(repo_raw, str) else None
+    if repo is None:
+        raise WorkersPolicyError(
+            f"{where}.repo must declare the exact GitHub identity as owner/repo "
+            "(the execution host's origin must match it before any run)"
+        )
     host = None
     if transport == "ssh":
         host = raw.get("host")
@@ -98,17 +119,24 @@ def _profile(raw: Any, index: int) -> WorkerProfile:
                 f"{where}.host must be an explicit SSH alias: [A-Za-z0-9._-] only, "
                 "no user@host, port, path or option syntax"
             )
-    return WorkerProfile(name=name, transport=transport, path=path, host=host)
+    return WorkerProfile(name=name, transport=transport, path=path, host=host, repo=repo)
 
 
 def parse_policy(payload: dict[str, Any]) -> WorkersPolicy:
     """Validate the ``devxkit.workers`` table (or a top-level equivalent)."""
-    table = payload.get("devxkit", {}).get("workers") if isinstance(payload, dict) else None
-    if table is None and isinstance(payload, dict) and "profiles" in payload:
+    if not isinstance(payload, dict):
+        raise WorkersPolicyError("workers profiles missing: declare [devxkit.workers] explicitly")
+    section = payload.get("devxkit")
+    if section is not None and not isinstance(section, dict):
+        raise WorkersPolicyError("[devxkit] must be a table")
+    table = section.get("workers") if isinstance(section, dict) else None
+    if table is None and "profiles" in payload:
         table = payload
     if not isinstance(table, dict):
         raise WorkersPolicyError("workers profiles missing: declare [devxkit.workers] explicitly")
-    if table.get("schema_version") != WORKERS_SCHEMA_VERSION:
+    version = table.get("schema_version")
+    # bool is an int subclass: ``schema_version = true`` must never pass as 1.
+    if type(version) is not int or version != WORKERS_SCHEMA_VERSION:
         raise WorkersPolicyError(f"workers schema_version must be {WORKERS_SCHEMA_VERSION}")
     unknown = sorted(set(table) - {"schema_version", "profiles"})
     if unknown:

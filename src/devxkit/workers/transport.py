@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from devxkit.ci.runner import _SECRET_NAME, _terminate
+from devxkit.ci.runner import _GIT_ENV_DROP, _SECRET_NAME, _terminate
 
 from .policy import declared_path_is_safe
 
@@ -33,8 +33,20 @@ DEFAULT_PROBE_TIMEOUT_SECONDS = 30.0
 MAX_PROBE_TIMEOUT_SECONDS = 300.0
 DEFAULT_RUN_TIMEOUT_SECONDS = 2400.0
 MAX_RUN_TIMEOUT_SECONDS = 14400.0
-SSH_CONNECT_TIMEOUT_SECONDS = 10
 SSH_TRANSPORT_EXIT = 255
+# Forced on every connection and placed on the command line, which wins over
+# any ``~/.ssh/config`` value for the same option: noninteractive, strict host
+# keys, bounded connect, and *no* forwarding of any kind — a configured
+# ForwardAgent/ForwardX11/port forward/LocalCommand can never ride along.
+SSH_FORCED_OPTIONS = (
+    "BatchMode=yes",
+    "StrictHostKeyChecking=yes",
+    "ConnectTimeout=10",
+    "ForwardAgent=no",
+    "ForwardX11=no",
+    "ClearAllForwardings=yes",
+    "PermitLocalCommand=no",
+)
 _READ_CHUNK = 65536
 
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
@@ -57,8 +69,22 @@ class TransportResult:
 
 
 def _scrubbed_env() -> dict[str, str]:
-    """Same scrub rule as the CI runner: credential-looking names are dropped."""
-    return {k: v for k, v in os.environ.items() if not _SECRET_NAME.search(k)}
+    """Child environment: the CI runner's rules, plus every ``GIT_*`` override.
+
+    Credential-looking names are dropped (same rule as the CI runner), the
+    CI runner's repository-override variables are dropped, and so is every
+    other ``GIT_*`` variable (object/alternate/namespace/config overrides), so
+    an inherited override can never redirect a probe or the CI run to a
+    different repository than the declared checkout.
+    """
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not _SECRET_NAME.search(k) and k not in _GIT_ENV_DROP and not k.startswith("GIT_")
+    }
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["LC_ALL"] = "C"
+    return env
 
 
 def run_bounded(
@@ -129,7 +155,9 @@ def run_bounded(
         _terminate(process)
     else:
         try:
-            process.wait(timeout=max(deadline - time.monotonic(), 0.1))
+            # The declared deadline is never extended: a still-running child
+            # at the deadline is a timeout, with no grace added.
+            process.wait(timeout=max(deadline - time.monotonic(), 0.0))
         except subprocess.TimeoutExpired:
             timed_out = True
             _terminate(process)
@@ -158,19 +186,11 @@ def ssh_remote_command(path: str, git_args: list[str]) -> str:
 
 
 def ssh_argv(host: str, remote_command: str) -> list[str]:
-    """Noninteractive strict SSH argv: BatchMode, strict host keys, no options from callers."""
-    return [
-        "ssh",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}",
-        "--",
-        host,
-        remote_command,
-    ]
+    """Noninteractive strict SSH argv with all forwarding forced off; no caller options."""
+    argv = ["ssh"]
+    for option in SSH_FORCED_OPTIONS:
+        argv += ["-o", option]
+    return [*argv, "--", host, remote_command]
 
 
 def run_local(argv: list[str], *, cwd: Path | None, timeout: float) -> TransportResult:

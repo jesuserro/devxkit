@@ -2,8 +2,8 @@
 
 Read-only plan/status/evidence and one fixed, confirmed execution command.
 No discovery, no scanning, no daemon, no listener, no automatic launch and
-no secret distribution. Exit codes: ``0`` verified ok (for ``run``: a parsed
-CI PASS at the expected HEAD), ``1`` explicit refusal or verified non-PASS,
+no secret distribution. Exit codes: ``0`` verified ok (for ``run``: a
+validated CI receipt PASS at the expected HEAD), ``1`` explicit refusal or verified non-PASS,
 ``3`` unknown (transport error, timeout, unparseable answer; nothing
 claimed), ``2`` usage error.
 """
@@ -101,7 +101,7 @@ def _exit_for(outcome: str) -> int:
         "retrieved": 0,
         "refused": EXIT_REFUSED,
         "failed": EXIT_REFUSED,
-        "post_run_head_drift": EXIT_REFUSED,
+        "post_run_drift": EXIT_REFUSED,
     }.get(outcome, EXIT_HOLD)
 
 
@@ -157,8 +157,14 @@ def plan_command(
                 "transport": p.transport,
                 "host": p.host,
                 "path": p.path,
+                "repo": p.repo,
                 "fixed_probe": (
-                    "git --no-optional-locks -C <path> rev-parse|symbolic-ref|status|remote"
+                    "git --no-optional-locks -C <path> rev-parse|log|symbolic-ref|status|remote"
+                ),
+                "fixed_ownership_check": (
+                    f"cd {p.path} && devxkit route status --json"
+                    if p.is_ssh
+                    else "devxkit route status --json (argv, cwd=<path>)"
                 ),
                 "fixed_run": (
                     f"cd {p.path} && devxkit ci run --expected-head SHA --json"
@@ -205,7 +211,7 @@ def status_command(
     if expected_head is not None and not transport.full_sha(expected_head):
         _emit_refusal(["expected_head_must_be_full_sha"], json_output)
     named = _named(_profiles(profiles), profile)
-    payload = probe_mod.probe(named, timeout, caller_root=Path.cwd())
+    payload = probe_mod.probe(named, timeout)
     if expected_head is not None:
         checkout = payload.get("checkout") or {}
         head = checkout.get("head")
@@ -238,7 +244,8 @@ def run_command(
 
     Refuses (exit 1, nothing executed) unless the probe first verifies the
     exact checkout at --expected-head with a clean tree. Exit 0 only for a
-    parsed CI PASS at the expected HEAD; transport failures exit 3 (unknown).
+    fully validated CI PASS at the expected HEAD; transport failures and
+    unverifiable receipts exit 3 (unknown).
     """
     named = _named(_profiles(profiles), profile)
     try:
@@ -247,7 +254,6 @@ def run_command(
             expected_head,
             confirm=confirm,
             timeout=timeout,
-            caller_root=Path.cwd(),
         )
     except runner.WorkersRefusal as error:
         _emit_refusal(error.reasons, json_output)
@@ -280,7 +286,7 @@ def evidence_command(
     """Retrieve the latest CI evidence for one profile (read-only; log digests only)."""
     named = _named(_profiles(profiles), profile)
     try:
-        payload = runner.evidence(named, run_id, timeout=timeout, caller_root=Path.cwd())
+        payload = runner.evidence(named, run_id, timeout=timeout)
     except runner.WorkersRefusal as error:
         _emit_refusal(error.reasons, json_output)
         return

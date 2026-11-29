@@ -246,20 +246,36 @@ expect '"reservation": null'
 	{ fail=$((fail + 1)); echo "FAIL    route dry paths created state"; }
 
 # --- distributed workers (declared profiles; fake ssh; fixed CI contract) -----
-# A fake ssh on PATH answers the fixed probe/CI templates and enforces the
-# forced noninteractive options; no SSH server is configured or contacted.
+# A fake ssh on PATH answers the fixed probe/route/CI templates and enforces the
+# forced noninteractive no-forwarding options; no SSH server is configured or
+# contacted. The local profile runs the real contract in a disposable fixture
+# whose origin is a plain config entry (never fetched).
+mkdir -p "$W/workers-fixture"
+{
+	echo '[project]'
+	echo 'name = "workers-fixture"'
+	echo ''
+	echo '[devxkit.agent.validation]'
+	echo 'commands = ["true"]'
+} >"$W/workers-fixture/.project.toml"
+git -C "$W/workers-fixture" init -q -b main
+git -C "$W/workers-fixture" remote add origin git@github.com:jesuserro/devxkit.git
+git -C "$W/workers-fixture" -c user.name=t -c user.email=test@example.invalid add .
+git -C "$W/workers-fixture" -c user.name=t -c user.email=test@example.invalid commit -q -m init
+wf_head="$(git -C "$W/workers-fixture" rev-parse HEAD)"
 mkdir -p "$W/workers-bin"
 cat >"$W/workers-bin/ssh" <<'FAKESSH'
 #!/usr/bin/env bash
 set -u
 printf '%s\n' "$*" >>"$WORKERS_LOG"
-batch=0
-strict=0
+seen=0
 for arg in "$@"; do
-	[[ "$arg" == "BatchMode=yes" ]] && batch=1
-	[[ "$arg" == "StrictHostKeyChecking=yes" ]] && strict=1
+	case "$arg" in
+	BatchMode=yes | StrictHostKeyChecking=yes | ConnectTimeout=10 | ForwardAgent=no) seen=$((seen + 1)) ;;
+	ForwardX11=no | ClearAllForwardings=yes | PermitLocalCommand=no) seen=$((seen + 1)) ;;
+	esac
 done
-[[ "$batch$strict" == "11" ]] || { echo "fake ssh: forced options missing" >&2; exit 98; }
+[[ "$seen" == "7" ]] || { echo "fake ssh: forced options missing" >&2; exit 98; }
 [[ "$WORKERS_MODE" == "fail" ]] && { echo "ssh: connect to host failed" >&2; exit 255; }
 [[ "$WORKERS_MODE" == "hang" ]] && exec sleep 300
 cmd="${*: -1}"
@@ -267,9 +283,11 @@ case "$cmd" in
 	*"rev-parse --show-toplevel") printf '%s\n' "/srv/checkouts/devxkit" ;;
 	*"--git-common-dir") printf '%s\n' "/srv/checkouts/devxkit/.git" ;;
 	*"rev-parse HEAD") printf '%s\n' "$WORKERS_HEAD" ;;
+	*"log -1 --format=%T HEAD") printf '%s\n' "$WORKERS_TREE" ;;
 	*"symbolic-ref -q --short HEAD") printf 'main\n' ;;
 	*"status --porcelain=v1"*) [[ "$WORKERS_MODE" == "flood" ]] && { head -c 1048576 /dev/zero | tr '\0' 'x'; exit 0; }; printf '' ;;
 	*"remote get-url origin") printf 'git@github.com:jesuserro/devxkit.git\n' ;;
+	*"devxkit route status"*) printf '%s' "$WORKERS_ROUTE_JSON" ;;
 	*"devxkit ci run --expected-head"*) printf '%s' "$WORKERS_CI_JSON" ;;
 	*"devxkit ci status"*) printf '%s' "$WORKERS_CI_STATUS" ;;
 	*) echo "fake ssh: unexpected command: $cmd" >&2; exit 97 ;;
@@ -278,9 +296,13 @@ FAKESSH
 chmod +x "$W/workers-bin/ssh"
 export PATH="$W/workers-bin:$PATH"
 export WORKERS_LOG="$W/ssh-calls.log" WORKERS_MODE=ok
-export WORKERS_HEAD="$(printf 'a%.0s' {1..40})"
-export WORKERS_CI_JSON="$(printf '{"schema_version":1,"kind":"local_ci_run","run_id":"r1","state":"complete","result":"pass","expected_head":"%s","final_head":"%s"}' "$WORKERS_HEAD" "$WORKERS_HEAD")"
-export WORKERS_CI_STATUS="$(printf '{"schema_version":1,"kind":"local_ci_status","found":true,"matches_current_head":true,"evidence":{"state":"complete","result":"pass","final_head":"%s"}}' "$WORKERS_HEAD")"
+export WORKERS_HEAD="$(printf 'a%.0s' {1..40})" WORKERS_TREE="$(printf 'c%.0s' {1..40})"
+export WORKERS_ROUTE_JSON='{"worktree":{"path":"/srv/checkouts/devxkit"},"problem":null,"agent_processes_in_worktree":[],"reservation":null}'
+workers_receipt() { # head tree
+	printf '{"schema_version":1,"kind":"local_ci_run","run_id":"r1","state":"complete","result":"pass","worktree":"/srv/checkouts/devxkit","expected_head":"%s","head":"%s","tree":"%s","final_head":"%s","final_tree":"%s","config_sha256":"%s","steps":[{"index":1,"status":"pass","exit_code":0,"log":{"file":"step-01.log","bytes":0,"sha256":"%s"}}]}' "$1" "$1" "$2" "$1" "$2" "$(printf 'e%.0s' {1..64})" "$(printf 'd%.0s' {1..64})"
+}
+export WORKERS_CI_JSON="$(workers_receipt "$WORKERS_HEAD" "$WORKERS_TREE")"
+export WORKERS_CI_STATUS="$(printf '{"schema_version":1,"kind":"local_ci_status","found":true,"matches_current_head":true,"current_head":"%s","current_dirty":false,"evidence":%s}' "$WORKERS_HEAD" "$WORKERS_CI_JSON")"
 {
 	echo '[devxkit.workers]'
 	echo 'schema_version = 1'
@@ -290,11 +312,13 @@ export WORKERS_CI_STATUS="$(printf '{"schema_version":1,"kind":"local_ci_status"
 	echo 'transport = "ssh"'
 	echo 'host = "lab-fake"'
 	echo 'path = "/srv/checkouts/devxkit"'
+	echo 'repo = "jesuserro/devxkit"'
 	echo ''
 	echo '[[devxkit.workers.profiles]]'
 	echo 'name = "lab-local"'
 	echo 'transport = "local"'
-	echo "path = \"$W/delivery-consumer\""
+	echo "path = \"$W/workers-fixture\""
+	echo 'repo = "jesuserro/devxkit"'
 } >"$W/workers.toml"
 check "workers plan without declared profiles refuses" 1 devxkit workers plan
 expect "declare [devxkit.workers] explicitly"
@@ -304,6 +328,7 @@ expect "lab-local"
 check "workers status over ssh verifies identity" 0 devxkit workers status --profile lab-ssh --profiles "$W/workers.toml" --expected-head "$WORKERS_HEAD" --json
 expect '"verdict": "reachable"'
 expect '"head_matches": true'
+expect '"origin_repo": "jesuserro/devxkit"'
 export WORKERS_MODE=fail
 check "workers status ssh transport failure is HOLD" 3 devxkit workers status --profile lab-ssh --profiles "$W/workers.toml" --json
 expect '"transport_error"'
@@ -312,9 +337,9 @@ check "workers status ssh timeout is bounded HOLD" 3 devxkit workers status --pr
 expect '"timeout"'
 export WORKERS_MODE=flood
 check "workers status capped output fails closed" 1 devxkit workers status --profile lab-ssh --profiles "$W/workers.toml" --json
-expect "status_output_exceeded_cap"
+expect "output_exceeded_cap"
 export WORKERS_MODE=ok
-check "workers status local real checkout" 0 devxkit workers status --profile lab-local --profiles "$W/workers.toml" --expected-head "$ci_head" --json
+check "workers status local real checkout" 0 devxkit workers status --profile lab-local --profiles "$W/workers.toml" --expected-head "$wf_head" --json
 expect '"verdict": "verified"'
 expect '"head_matches": true'
 check "workers run dry run never contacts ci" 0 devxkit workers run --profile lab-ssh --expected-head "$WORKERS_HEAD" --profiles "$W/workers.toml" --json
@@ -324,12 +349,17 @@ if grep -q "devxkit ci run" "$WORKERS_LOG"; then
 else
 	pass=$((pass + 1)); echo "PASS    dry run never executed the CI command"
 fi
-check "workers run ssh parsed pass at expected head" 0 devxkit workers run --profile lab-ssh --expected-head "$WORKERS_HEAD" --confirm --profiles "$W/workers.toml" --json
+check "workers run ssh validated receipt at expected head" 0 devxkit workers run --profile lab-ssh --expected-head "$WORKERS_HEAD" --confirm --profiles "$W/workers.toml" --json
 expect '"outcome": "pass"'
-expect '"basis": "parsed_ci_result_json"'
+expect '"basis": "validated_ci_receipt"'
 expect "never treated as validation PASS"
+WORKERS_CI_JSON_GOOD="$WORKERS_CI_JSON"
+export WORKERS_CI_JSON='{"state":"complete","result":"pass","final_head":"'"$WORKERS_HEAD"'"}'
+check "workers run synthetic minimal receipt is unknown" 3 devxkit workers run --profile lab-ssh --expected-head "$WORKERS_HEAD" --confirm --profiles "$W/workers.toml" --json
+expect '"outcome": "unknown"'
+export WORKERS_CI_JSON="$WORKERS_CI_JSON_GOOD"
 export XDG_STATE_HOME="$W/workers-state"
-check "workers run local real exact-revision contract" 0 devxkit workers run --profile lab-local --expected-head "$ci_head" --confirm --timeout 120 --profiles "$W/workers.toml" --json
+check "workers run local real exact-revision contract" 0 devxkit workers run --profile lab-local --expected-head "$wf_head" --confirm --timeout 120 --profiles "$W/workers.toml" --json
 expect '"outcome": "pass"'
 expect '"head_after_run"'
 check "workers evidence local real pass" 0 devxkit workers evidence --profile lab-local --profiles "$W/workers.toml" --json
@@ -341,13 +371,13 @@ else
 	fail=$((fail + 1)); echo "FAIL    workers wrote routing state"
 fi
 ci_calls="$(grep -c 'devxkit ci run --expected-head' "$WORKERS_LOG")"
-if [[ "$ci_calls" == "1" ]]; then
-	pass=$((pass + 1)); echo "PASS    ssh execution used the fixed CI contract exactly once"
+if [[ "$ci_calls" == "2" ]]; then
+	pass=$((pass + 1)); echo "PASS    ssh execution used the fixed CI contract only when confirmed"
 else
 	fail=$((fail + 1)); echo "FAIL    ssh ci executions: $ci_calls"
 fi
 export PATH="${PATH#"$W/workers-bin:"}"
-unset WORKERS_LOG WORKERS_MODE WORKERS_HEAD WORKERS_CI_JSON WORKERS_CI_STATUS
+unset WORKERS_LOG WORKERS_MODE WORKERS_HEAD WORKERS_TREE WORKERS_ROUTE_JSON WORKERS_CI_JSON WORKERS_CI_STATUS WORKERS_CI_JSON_GOOD
 
 # --- ecosystem snapshot (explicit inventory; offline; creates no state) -------
 printf 'schema_version = 1\n\n[[repos]]\nname = "consumer"\npath = "%s"\n\n[[repos]]\nname = "ghost"\npath = "%s"\n' "$W/delivery-consumer" "$W/no-such-repo" >"$W/eco-repos.toml"
