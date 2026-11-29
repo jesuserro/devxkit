@@ -399,13 +399,21 @@ def _delivery_facts(sources: dict[str, Any]) -> list[tuple[str, str]]:
         parts.append(f"blockers: {_esc(', '.join(str(b) for b in data['blockers'][:3]))}")
     plan = data.get("release_plan")
     if isinstance(plan, dict) and plan.get("queried"):
+        status = _opt(plan.get("status"))
         parts.append(
-            f"remote release state ({_esc(_opt(plan.get('status')))}): "
+            f"remote release state: {_esc(status)}; "
             f"tag {_esc(_opt(plan.get('tag')))} "
             "- remote verification, distinct from local tag observation"
         )
-    elif isinstance(plan, dict) and plan.get("error"):
-        parts.append(f"remote release state error: {_esc(plan['error'])}")
+        if plan.get("error"):
+            parts.append(f"remote release error: {_esc(plan['error'])}")
+        elif status == "published":
+            parts.append("release already published; creating another is not applicable")
+        elif status == "not_applicable":
+            parts.append("release creation: not applicable (no declared version)")
+        else:
+            readiness = "ready" if plan.get("can_create") else "blocked"
+            parts.append(f"release creation readiness: {readiness}")
     return [("Delivery", " · ".join(f"<span>{part}</span>" for part in parts))]
 
 

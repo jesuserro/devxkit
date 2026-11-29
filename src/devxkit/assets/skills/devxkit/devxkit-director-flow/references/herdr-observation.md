@@ -13,7 +13,9 @@ does not own Herdr, start a server, or run agents. See `docs/herdr-cockpit.md`.
   start Herdr yourself only if the user asked.
 
 ## Rules
-- One bounded observer per task; repeat calls reuse the same workspace.
+- One bounded observer per task, normally 3600 seconds (the default and
+  maximum). Repeat the same observe command after expiry to reuse the
+  verified idle tab; do not duplicate or automatically restart observers.
 - An observer ending, timing out or going quiet says nothing about the worker.
 - Never claim an observer pane *is* the agent. Never type into or close panes
   you do not own; preserve human panes.

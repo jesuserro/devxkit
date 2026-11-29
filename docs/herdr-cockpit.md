@@ -73,8 +73,10 @@ checkout, linked worktrees and detached worktrees share one space, while a
 different local repository family — even one with the same directory name —
 stays separate through its collision-resistant identity. Each sync runs only
 `devxkit agent tail` in its tab. Repeating the command reuses the active
-observer tab; after its bounded timeout or after the observer is closed,
-repeat it to sync again. To sync every verifiable Codex worktree in one
+observer tab. The default observer lifetime is one hour (3600 seconds);
+use --timeout for a shorter explicit bound. After expiry or closure, repeat
+the same observe command to reuse the verified idle observer. Expiry never
+proves worker completion. To sync every verifiable Codex worktree in one
 explicit invocation, use `--all`. Pass `--issue N` to make the tab labels
 carry the issue number (labels only; identity never depends on them).
 

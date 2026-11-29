@@ -337,3 +337,11 @@ def test_observer_has_no_worker_control_primitives() -> None:
     ):
         for name, source in sources.items():
             assert forbidden not in source, (name, forbidden)
+
+
+def test_default_observer_lifetime_is_one_hour(tmp_path: Path) -> None:
+    fake = FakeHerdr()
+    sync_observers([_observation(tmp_path)], [], deps=fake.deps(), command_prefix=("devxkit",))
+    runs = [call for call in fake.calls if "run" in call]
+    assert len(runs) == 1
+    assert "--timeout 3600" in runs[0][-1]

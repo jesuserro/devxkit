@@ -156,6 +156,11 @@ bytes without changing the workstation catalog.
   declared per-project policy, installed CLIs and quota evidence (no launch, no
   paid fallback), plus an explicit private worktree reservation with
   process-identity-checked handoff ([details](docs/routing.md)).
+- `devxkit workers plan|status|run|evidence` — explicit allowlisted local/SSH
+  worker profiles: fixed read-only checkout/health probes over noninteractive
+  SSH (BatchMode, strict host keys), and exactly one confirmed execution
+  command, the existing exact-revision CI contract; a transport exit is never
+  treated as validation PASS ([details](docs/workers.md)).
 
 ## Portable verification contracts
 

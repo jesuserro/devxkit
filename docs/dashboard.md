@@ -62,7 +62,10 @@ Facts the page deliberately separates:
   with an explicit `declared != head tag` chip instead of preferring either
   side. A local tag is never presented as a remote release: with `--network`
   the remote-verified release state comes from the existing `delivery` source,
-  not from tag inference.
+  not from tag inference. The row labels remote state (`published`, `missing`,
+  `not applicable`, `unknown`, or `error`) separately from whether the native
+  release plan is ready to create a release; an already-published release is
+  not shown as another creation opportunity.
 - **Local vs hosted CI.** Exact local evidence (verified by the event source's
   strict verifier) and GitHub check-runs for the same HEAD are separate rows;
   neither fills the other, and a stale local PASS is labelled historical,

@@ -423,6 +423,29 @@ def test_local_vs_hosted_ci_stay_distinct() -> None:
     assert "hosted checks are a separate fact, never substituted here" in html_text
 
 
+def test_delivery_renders_remote_state_separately_from_creation_readiness() -> None:
+    delivery = source(
+        "ok",
+        {
+            "readiness": "ready",
+            "blockers": [],
+            "release_plan": {
+                "queried": True,
+                "status": "published",
+                "tag": "v1.0.0",
+                "can_create": False,
+                "already_published": True,
+            },
+        },
+    )
+
+    html_text = render_dashboard(_crafted(delivery=delivery))
+
+    assert "remote release state: published" in html_text
+    assert "release already published; creating another is not applicable" in html_text
+    assert "remote verification, distinct from local tag observation" in html_text
+
+
 def test_tasks_waves_render_and_incomplete_graph_never_reports_ready() -> None:
     ok = source(
         "ok",
