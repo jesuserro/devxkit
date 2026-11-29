@@ -100,6 +100,9 @@ manager may invoke `devxkit skills export` during materialization instead of
 carrying a compatibility copy; consumers do not need a runtime path into a
 workstation configuration checkout.
 
+The packaged `devxkit-director-flow` skill is the portable Director entry point
+(scope, dependency waves, agent assignment, handoff, exact-SHA CI, release, HOLD,
+Herdr observation); its `references/` hold checklists and an anonymized case.
 The packaged `devxkit-agent-flow` skill covers Director → selected CLI worker →
 managed worktree, read-only preflight, concurrent Git writers, test evidence and
 later CI/publication gates. Installing or exporting a skill does not prove the
@@ -112,7 +115,8 @@ bytes without changing the workstation catalog.
 - [`AGENTS.md`](AGENTS.md) is the concise agent orientation: project layout,
   safety boundaries, validation gate, documentation index, and legacy boundaries.
 - [`CLAUDE.md`](CLAUDE.md) points Claude Code to `AGENTS.md`.
-- The packaged `devxkit-agent-flow` skill is the primary runbook for
+- The packaged `devxkit-director-flow` skill is the Director entry point; the
+  packaged `devxkit-agent-flow` skill is the primary runbook for
   Director-scoped implementation work.
 - `devxkit agent capabilities --json` lists MCP, CLI, skill and policy capabilities.
 - `devxkit catalog export PATH` builds a searchable standalone HTML catalog of

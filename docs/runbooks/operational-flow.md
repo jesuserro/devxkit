@@ -2,6 +2,7 @@
 
 Current workflow for the public DevXKit release. Authority: repository `AGENTS.md`.
 Portable worker procedure: `devxkit skills show devxkit-agent-flow`.
+Portable Director procedure: `devxkit skills show devxkit-director-flow`.
 
 ## Director
 
@@ -23,7 +24,10 @@ writer stopped. Do not require a fixed agent or protocol.
 ## Observe
 
 Use `devxkit agent status` and `devxkit agent tail ... --help`. RUNNING means process
-presence, not productive activity. Claude/OpenCode tail is historical only.
+presence, not productive activity. Codex tail can follow a live session; Claude
+(`--follow-log`) and OpenCode (`--watch`) explicit tails are bounded **log-only**
+observation of one exact native session: no liveness, exit status or success.
+Automatic live mapping for Claude/OpenCode is unproven and fails closed.
 For an explicitly captured OpenCode JSONL log, inspect event metadata with:
 
 ```bash

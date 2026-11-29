@@ -21,6 +21,7 @@ lives in `pyproject.toml`.
 | Knowledge sources | `devxkit knowledge sources` |
 | Delivery readiness | `devxkit delivery status` |
 | Skill catalog | `devxkit skills list` |
+| Director procedure | `devxkit skills show devxkit-director-flow` |
 | Human/AI HTML catalog | `devxkit catalog export PATH` |
 | Validation gate | Native commands from `.project.toml` |
 
@@ -42,7 +43,8 @@ validation → ordinary PR → automatic CI → merge → final gate.
 - Inspect command help and effects; read-only diagnostics must not mutate
   configuration or refresh indexes implicitly.
 
-See `docs/runbooks/operational-flow.md` and `docs/runbooks/final-gate.md`.
+Directors: load the packaged `devxkit-director-flow` skill (workers use
+`devxkit-agent-flow`). See `docs/runbooks/operational-flow.md` and `docs/runbooks/final-gate.md`.
 
 ## Where things live
 

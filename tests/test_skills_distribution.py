@@ -42,6 +42,7 @@ def test_export_uses_only_packaged_devxkit_owned_sources(
     assert {action.skill_id for action in result.actions} == {
         "devxkit-agent-flow",
         "devxkit-cursor-cost-policy",
+        "devxkit-director-flow",
         "devxkit-gitnexus-recovery",
         "devxkit-pr-reporting",
         "devxkit-release",
