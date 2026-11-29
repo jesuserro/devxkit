@@ -76,8 +76,13 @@ def classify(inventory: Inventory) -> None:
         )
     for task in inventory.tasks:
         task.reasons = []
-        if task.state != "open":
+        if task.state == "closed":
             task.readiness = "closed"
+            continue
+        if task.state != "open":
+            task.readiness = "unknown"
+            task.reasons.append("unknown_issue_state")
+            inventory.problems.append({"code": "unknown_issue_state", "detail": task.ref})
             continue
         if task.dependencies is None:
             task.readiness = "unknown"

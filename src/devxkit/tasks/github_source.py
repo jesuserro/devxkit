@@ -73,10 +73,7 @@ def gh_fetcher(timeout: float) -> Fetcher:
         except OSError as error:
             raise TaskSourceError(f"cannot run gh: {error.strerror or error}") from None
         if done.returncode != 0:
-            detail = (done.stderr or done.stdout).strip().splitlines()
-            raise TaskSourceError(
-                f"GET {path} failed: {(detail[0] if detail else 'gh error')[:200]}"
-            )
+            raise TaskSourceError(f"GET {path} failed (gh exit {done.returncode})")
         try:
             return json.loads(done.stdout)
         except json.JSONDecodeError:
@@ -148,8 +145,10 @@ def _parse_issue(raw: object, repo: str) -> Task | None:
 
 def _dependency_count(raw: dict[str, Any]) -> int | None:
     summary = raw.get("issue_dependencies_summary")
-    if isinstance(summary, dict) and isinstance(summary.get("total_blocked_by"), int):
-        return summary["total_blocked_by"]
+    if isinstance(summary, dict):
+        count = summary.get("total_blocked_by")
+        if type(count) is int and count >= 0:
+            return count
     return None
 
 
@@ -164,9 +163,9 @@ def _parse_edges(items: list[Any], known: dict[str, str]) -> tuple[DependencyEdg
             continue
         ref = make_ref(repo, number)
         state: DepState = "unknown"
-        # Listed state wins; otherwise the state GitHub reported on the edge itself.
-        raw_state = known.get(ref) or raw.get("state")
-        if raw_state in ("open", "closed"):
+        # Conflicting reads are not evidence of a satisfied dependency.
+        raw_state = raw.get("state")
+        if raw_state in ("open", "closed") and known.get(ref, raw_state) == raw_state:
             state = raw_state
         edges.append(DependencyEdge(ref, state))
     return tuple(sorted(edges, key=lambda e: e.ref))
@@ -209,7 +208,8 @@ def collect(
                 source.truncated = True
                 continue
             task = _parse_issue(raw, repo)
-            if task is None:
+            if task is None or task.number <= 0 or task.ref in raw_by_task:
+                inventory.problems.append({"code": "invalid_issue", "detail": repo})
                 continue
             source.issues_fetched += 1
             inventory.tasks.append(task)
@@ -245,7 +245,13 @@ def collect(
         except TaskSourceError as error:
             task.dependencies, task.dependency_error = None, str(error)
             continue
-        task.dependencies = _parse_edges(edges, known_states)
+        parsed = _parse_edges(edges, known_states)
+        if (count is not None and len(parsed) != count) or len({e.ref for e in parsed}) != len(
+            parsed
+        ):
+            task.dependencies, task.dependency_error = None, "inconsistent dependency snapshot"
+            continue
+        task.dependencies = parsed
     return inventory
 
 

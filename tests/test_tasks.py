@@ -247,3 +247,15 @@ def test_gh_fetcher_is_get_only_and_bounded(monkeypatch: pytest.MonkeyPatch) -> 
 def test_origin_default_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(task_cli, "_origin_repo", lambda: "x/y")
     assert task_cli._resolve_repos(None) == [("x/y", "git-origin")]
+
+
+def test_inconsistent_dependency_snapshot_is_unknown() -> None:
+    inv, _ = run(
+        {
+            f"/repos/{R}/issues": [[issue(1, deps=1), issue(2, "weird"), issue(3, deps=1)]],
+            f"/repos/{R}/issues/1/dependencies/blocked_by": [[]],
+            f"/repos/{R}/issues/3/dependencies/blocked_by": [[edge(2, "closed")]],
+        }
+    )
+    assert states(inv) == {1: "unknown", 2: "unknown", 3: "unknown"}
+    assert plan_waves(inv)[0] == []

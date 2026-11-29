@@ -21,7 +21,9 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-_ORIGIN_RE = re.compile(r"(?:github\.com[:/])([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+_ORIGIN_RE = re.compile(
+    r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/\s]+/[^/\s]+?)(?:\.git)?/?$"
+)
 
 RepoOption = Annotated[
     list[str] | None,
@@ -83,7 +85,7 @@ def _resolve_repos(repos: list[str] | None) -> list[tuple[str, str]]:
     for repo in repos:
         if not REPO_RE.match(repo):
             raise typer.BadParameter(f"repository must be OWNER/REPO: {repo!r}")
-        resolved.setdefault(repo, "explicit")
+        resolved.setdefault(repo.lower(), "explicit")
     return list(resolved.items())
 
 
