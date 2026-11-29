@@ -63,7 +63,7 @@ source across repositories so a renderer can show completeness at a glance.
 | `git` | exact HEAD, branch (or detached), dirty + changed-entry count, sync ahead/behind against the **local** remote-tracking ref | `git` (no fetch) |
 | `version` | declared version (`pyproject.toml` > `package.json` > plain `VERSION`), exact local tag `v<ver>`/`<ver>` (`at_head`/`elsewhere`/`absent`), installed version, independently observed version-shaped tags at HEAD (`head_tags`), nearest reachable version tag (`nearest_reachable`, historical once HEAD moved past it), declared-vs-HEAD-tag comparison | manifests, `git tag`, `importlib.metadata` |
 | `project` | adoption doctor result and counts | `project summary` |
-| `delivery` | readiness, blockers, validation command count (static, `executed: false`), release plan only with `--network` | `delivery status` |
+| `delivery` | readiness, blockers, validation command count (static, `executed: false`), release observation and creation readiness only with `--network` | `delivery status` |
 | `local_ci` | latest local evidence **verified by the event source's strict verifier** (`events.sources.local_ci_outcome`): `current`, result, HEAD, per-step status/exit/duration; unverified runs only under `historical` | `ci` evidence + event verifier |
 | `hosted_checks` | GitHub check-run summary for the exact HEAD (`scope: hosted`) | `tasks.github_source` |
 | `tasks` | `--network` only: open count, readiness counts, bounded waves, unschedulable, problems, truncation | `tasks.graph` classifier / `plan_waves` |
@@ -92,7 +92,10 @@ Facts are kept distinct on purpose:
   consumer mutation is involved. With `--network`, remote release
   verification comes from the existing `delivery` source (`release_plan`),
   which actually queries the release state; a local tag is never inferred as a
-  remote release.
+  remote release. Its observational `status` is `published`, `missing`,
+  `not_applicable`, `unknown`, or `error`; `can_create` remains a separate
+  release-plan decision. An already-published release is therefore not
+  presented as readiness to create another.
 - **Sync without fetch.** `sync.basis` states that the comparison uses the
   last-fetched remote-tracking ref; a stale ref yields a stale answer, never a
   network call.
@@ -117,8 +120,9 @@ the read yields `error` ("retry") rather than a mixed answer.
 
 ### Declared version (`VERSION`)
 
-Precedence: `pyproject.toml` > `package.json` > a plain `VERSION` file. A
-malformed higher manifest falls through. `VERSION` must be a regular
+Precedence: `pyproject.toml` > `package.json` > a plain `VERSION` file. One
+shared read-only helper bounds each structured manifest to 1 MiB and
+`VERSION` to 256 bytes; malformed higher manifests fall through. `VERSION` must be a regular
 (non-symlink) file of at most 256 bytes holding exactly one line `X.Y[.Z[.W]]`
 with optional `v` prefix and short `-`/`+` suffix; anything else is reported in
 `detail` and the version stays `unknown`. It declares the repository release

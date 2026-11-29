@@ -9,7 +9,6 @@ command output, environment, configuration bodies or credentials.
 from __future__ import annotations
 
 import importlib.metadata
-import json
 import os
 import re
 import subprocess
@@ -21,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from devxkit.gitnexus.inventory import RepoEntry, RepoInventory
+from devxkit.manifest_version import discover_manifest_version
 
 from .models import Scrubber, guarded, source
 
@@ -169,68 +169,11 @@ def collect_git(entry: RepoEntry, scrub: Scrubber) -> dict[str, Any]:
 # ---------------------------------------------------------------------- version
 
 
-MAX_VERSION_FILE = 256
 MAX_HEAD_TAGS = 5
-_VERSION_FILE = re.compile(r"^v?(\d+(?:\.\d+){1,3}(?:[-+.][0-9A-Za-z.+-]{1,32})?)$")
 # A version-shaped tag name (what the release publisher would tag), not a
 # guessed latest: v1.2.3, 1.2.3, v1.2.3-rc1.
 _VERSION_TAG = re.compile(r"^v?\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]{1,32})?$")
 _TAG_MATCH_GLOBS = ("v[0-9]*", "[0-9]*")
-
-
-def _version_file(root: Path) -> tuple[str | None, str | None]:
-    """Read a plain ``VERSION`` file: one release version line, nothing else.
-
-    Returns ``(version, problem)``. Bounded, no symlink, single line, strict
-    shape; anything else is a problem and never a guessed version. It declares
-    the repository's release version only, not any installed system generation.
-    """
-    path = root / "VERSION"
-    if path.is_symlink() or not path.is_file():
-        return None, "VERSION is a symlink" if path.is_symlink() else None
-    try:
-        with path.open("rb") as handle:
-            raw = handle.read(MAX_VERSION_FILE + 1)
-        text = raw.decode("utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None, "VERSION is unreadable"
-    if len(raw) > MAX_VERSION_FILE:
-        return None, "VERSION is larger than 256 bytes"
-    lines = text.splitlines()
-    match = _VERSION_FILE.fullmatch(lines[0].strip()) if len(lines) == 1 else None
-    if match is None:
-        return None, "VERSION is not a single release version line"
-    return match.group(1), None
-
-
-def _declared_version(root: Path) -> tuple[str | None, str | None, str | None]:
-    """Return (version, package name, file) from the first manifest that declares one.
-
-    Precedence: ``pyproject.toml`` > ``package.json`` > plain ``VERSION`` file.
-    A malformed higher-precedence manifest falls through to the next one.
-    """
-    pyproject = root / "pyproject.toml"
-    if pyproject.is_file():
-        try:
-            project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project")
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-            project = None
-        if isinstance(project, dict) and isinstance(project.get("version"), str):
-            name = project.get("name")
-            return project["version"], name if isinstance(name, str) else None, "pyproject.toml"
-    package = root / "package.json"
-    if package.is_file():
-        try:
-            payload = json.loads(package.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            payload = None
-        if isinstance(payload, dict) and isinstance(payload.get("version"), str):
-            name = payload.get("name")
-            return payload["version"], name if isinstance(name, str) else None, "package.json"
-    plain, _problem = _version_file(root)
-    if plain is not None:
-        return plain, None, "VERSION"
-    return None, None, None
 
 
 def installed_version(name: str | None) -> dict[str, Any]:
@@ -307,7 +250,8 @@ def collect_version(
 ) -> dict[str, Any]:
     def run() -> dict[str, Any]:
         root = entry.path
-        version, package, manifest = _declared_version(root)
+        declared = discover_manifest_version(root)
+        version, package, manifest = declared.version, declared.package, declared.file
         # Independently observed local tags: kept apart from the declared
         # version and from the declared-version tag lookup below.
         head_tags = observed_head_tags(root, scrub)
@@ -327,8 +271,7 @@ def collect_version(
                     **observed,
                 },
                 detail=scrub.text(
-                    _version_file(root)[1]
-                    or "no declared version (pyproject.toml, package.json, VERSION)"
+                    declared.detail or "no declared version (pyproject.toml, package.json, VERSION)"
                 ),
             )
         tag: dict[str, Any] = {"state": "absent", "name": None, "commit": None}
@@ -418,14 +361,14 @@ def collect_delivery(entry: RepoEntry, scrub: Scrubber, opts: Options) -> dict[s
                 "state": scrub.opt(report.ci.get("state"), 32),
                 "tag": scrub.opt(report.ci.get("tag"), 64),
                 "can_create": report.ci.get("can_create"),
+                "already_published": report.ci.get("already_published"),
+                "detail": scrub.opt(report.ci.get("detail")),
                 "error": scrub.text(report.ci["error"]) if report.ci.get("error") else None,
             }
-        if (
-            opts.network
-            and report.ci is not None
-            and report.ci.get("status") in ("error", "unknown")
-        ):
+        if opts.network and report.ci is not None and report.ci.get("status") == "error":
             return source("error", data, detail="remote release state could not be established")
+        if opts.network and report.ci is not None and report.ci.get("status") == "unknown":
+            return source("unknown", data, detail="remote release state is unknown")
         return source("ok" if report.readiness != "unknown" else "unknown", data)
 
     return guarded(scrub, run)

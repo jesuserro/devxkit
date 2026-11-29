@@ -3,13 +3,14 @@
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
 from devxkit.delivery.status import build_delivery_status_report
 from devxkit.main import app
-from devxkit.release.core import ReleaseError
+from devxkit.release.core import ReleaseError, ReleaseState
 
 runner = CliRunner()
 
@@ -154,6 +155,7 @@ def test_delivery_status_ci_blockers_remain_not_ready(
     class _Plan:
         version = type("V", (), {"value": "0.9.19", "tag": "v0.9.19"})()
         state = type("S", (), {"value": "fresh"})()
+        github_release_status = "missing"
         can_create = False
         blockers = ("origin remote is missing",)
         warnings = ()
@@ -168,5 +170,104 @@ def test_delivery_status_ci_blockers_remain_not_ready(
     assert result.exit_code == 1
     data = json.loads(result.stdout)
     assert data["readiness"] == "not_ready"
-    assert data["ci"]["status"] == "blocked"
+    assert data["ci"]["status"] == "missing"
     assert "origin remote is missing" in data["blockers"]
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "version"),
+    [
+        ("pyproject.toml", '[project]\nname = "python-app"\nversion = "1.2.3"\n', "1.2.3"),
+        ("package.json", '{"name":"node-app","version":"2.3.4"}\n', "2.3.4"),
+        ("VERSION", "v3.4.5\n", "3.4.5"),
+    ],
+)
+def test_delivery_status_reuses_release_plan_for_supported_manifests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    content: str,
+    version: str,
+) -> None:
+    root = _setup_repo(tmp_path)
+    (root / "pyproject.toml").unlink()
+    (root / filename).write_text(content, encoding="utf-8")
+    notes = root / "releases" / f"v{version}.md"
+    notes.parent.mkdir()
+    notes.write_text("# notes\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "--quiet", "-m", "manifest")
+    _git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    seen: list[str] = []
+
+    def plan(_root: Path, value: str):
+        seen.append(value)
+        return SimpleNamespace(
+            version=SimpleNamespace(value=value, tag=f"v{value}"),
+            state=ReleaseState.FRESH,
+            github_release_status="missing",
+            can_create=True,
+            blockers=(),
+            warnings=(),
+        )
+
+    monkeypatch.setattr("devxkit.delivery.status.build_release_plan", plan)
+
+    report = build_delivery_status_report(root, query_ci=True)
+
+    assert seen == [version]
+    assert report.release.version_source == filename
+    assert report.ci is not None
+    assert report.ci["status"] == "missing"
+    assert report.ci["can_create"] is True
+
+
+def test_delivery_status_absent_and_malformed_manifests_are_not_remote_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_repo(tmp_path)
+    (root / "pyproject.toml").unlink()
+    _git(root, "add", "-A")
+    _git(root, "commit", "--quiet", "-m", "no manifest")
+    monkeypatch.setattr(
+        "devxkit.delivery.status.build_release_plan",
+        lambda *_a, **_k: pytest.fail("release plan must not run without a version"),
+    )
+
+    absent = build_delivery_status_report(root, query_ci=True)
+    assert absent.ci is not None and absent.ci["status"] == "not_applicable"
+
+    (root / "package.json").write_text("{not-json", encoding="utf-8")
+    malformed = build_delivery_status_report(root, query_ci=True)
+    assert malformed.ci is not None and malformed.ci["status"] == "unknown"
+    assert "package.json" in malformed.ci["detail"]
+
+
+def test_delivery_status_reports_already_published_separately_from_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_repo(tmp_path)
+    (root / "releases").mkdir()
+    (root / "releases" / "v0.9.19.md").write_text("# notes\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "--quiet", "-m", "notes")
+    _git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(
+        "devxkit.delivery.status.build_release_plan",
+        lambda *_a, **_k: SimpleNamespace(
+            version=SimpleNamespace(value="0.9.19", tag="v0.9.19"),
+            state=ReleaseState.ALREADY_RELEASED,
+            github_release_status="exists",
+            can_create=False,
+            blockers=(),
+            warnings=("v0.9.19 is already released",),
+        ),
+    )
+
+    report = build_delivery_status_report(root, query_ci=True)
+
+    assert report.ci is not None
+    assert report.ci["status"] == "published"
+    assert report.ci["already_published"] is True
+    assert report.ci["can_create"] is False
+    assert report.readiness == "ready"

@@ -9,7 +9,6 @@ executed local tests; unverified evidence yields ``unknown``, not ``ready``.
 from __future__ import annotations
 
 import subprocess
-import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,7 +17,8 @@ from typing import Any, Literal
 from devxkit.agent.config import AgentConfig, AgentConfigError, load_agent_config
 from devxkit.agent.github import GitHubCliError, git_root
 from devxkit.agent.validation_targets import assess_validation_commands
-from devxkit.release.core import ReleaseError, build_release_plan
+from devxkit.manifest_version import ManifestStatus, ManifestVersion, discover_manifest_version
+from devxkit.release.core import ReleaseError, ReleaseState, build_release_plan
 
 DELIVERY_STATUS_SCHEMA_VERSION = 1
 DELIVERY_STATUS_GENERATOR = "devxkit delivery status"
@@ -56,6 +56,9 @@ class ValidationReadiness:
 @dataclass(frozen=True, slots=True)
 class ReleaseReadiness:
     version: str | None
+    version_source: str | None
+    version_status: ManifestStatus
+    version_detail: str | None
     notes_path: str | None
     notes_present: bool
     branch_ok: bool
@@ -77,22 +80,6 @@ class DeliveryStatusReport:
     blockers: tuple[str, ...] = field(default_factory=tuple)
     warnings: tuple[str, ...] = field(default_factory=tuple)
     unverified: tuple[str, ...] = field(default_factory=tuple)
-
-
-def _current_version_from_pyproject(root: Path) -> str | None:
-    path = root / "pyproject.toml"
-    if not path.is_file():
-        return None
-    try:
-        with path.open("rb") as handle:
-            payload = tomllib.load(handle)
-    except (OSError, tomllib.TOMLDecodeError):
-        return None
-    project = payload.get("project")
-    if not isinstance(project, dict):
-        return None
-    version = project.get("version")
-    return version if isinstance(version, str) else None
 
 
 def _git_head(root: Path) -> str:
@@ -149,7 +136,8 @@ def _build_release_readiness(
     branch: str | None,
     dirty: bool,
 ) -> ReleaseReadiness:
-    version = _current_version_from_pyproject(root)
+    declared = discover_manifest_version(root)
+    version = declared.version
     notes_path: str | None = None
     notes_present = False
     if version is not None:
@@ -161,9 +149,11 @@ def _build_release_readiness(
     main_synchronized = origin_main == head if origin_main else None
 
     blockers: list[str] = []
-    if version is None:
-        blockers.append("unable to read version from pyproject.toml")
-    if not notes_present:
+    if declared.status == "absent":
+        blockers.append("no declared release version")
+    elif declared.status == "unknown":
+        blockers.append(f"declared release version is unknown: {declared.detail}")
+    if version is not None and not notes_present:
         blockers.append(f"release notes missing: {notes_path}")
     if not branch_ok:
         blockers.append(f"current branch must be main (found {branch})")
@@ -174,6 +164,9 @@ def _build_release_readiness(
 
     return ReleaseReadiness(
         version=version,
+        version_source=declared.file,
+        version_status=declared.status,
+        version_detail=declared.detail,
         notes_path=notes_path,
         notes_present=notes_present,
         branch_ok=branch_ok,
@@ -185,17 +178,24 @@ def _build_release_readiness(
 
 def _build_ci_section(
     root: Path,
-    version: str | None,
+    declared: ManifestVersion,
 ) -> dict[str, Any] | None:
-    if version is None:
+    if declared.status == "absent":
+        return {
+            "queried": True,
+            "status": "not_applicable",
+            "detail": declared.detail,
+            "can_create": False,
+        }
+    if declared.status == "unknown" or declared.version is None:
         return {
             "queried": True,
             "status": "unknown",
-            "error": "version unavailable; cannot build release plan",
+            "detail": declared.detail or "declared version is unavailable",
             "can_create": False,
         }
     try:
-        plan = build_release_plan(root, version)
+        plan = build_release_plan(root, declared.version)
     except ReleaseError as error:
         return {
             "queried": True,
@@ -203,7 +203,35 @@ def _build_ci_section(
             "error": str(error),
             "can_create": False,
         }
-    status = "ok" if plan.can_create else "blocked"
+    if plan.github_release_status == "exists":
+        status = "published"
+    elif plan.github_release_status == "missing":
+        status = "missing"
+    else:
+        remote_errors = [
+            blocker
+            for blocker in plan.blockers
+            if blocker.startswith(
+                (
+                    "unable to inspect remote tag",
+                    "gh executable is missing",
+                    "gh authentication is not ready",
+                    "gh release view returned invalid JSON",
+                    "unable to inspect GitHub Release state",
+                )
+            )
+        ]
+        return {
+            "queried": True,
+            "status": "error",
+            "error": "; ".join(remote_errors) or "remote release state could not be established",
+            "version": plan.version.value,
+            "tag": plan.version.tag,
+            "state": plan.state.value,
+            "can_create": False,
+            "blockers": list(plan.blockers),
+            "warnings": list(plan.warnings),
+        }
     return {
         "queried": True,
         "status": status,
@@ -211,6 +239,7 @@ def _build_ci_section(
         "tag": plan.version.tag,
         "state": plan.state.value,
         "can_create": plan.can_create,
+        "already_published": plan.state is ReleaseState.ALREADY_RELEASED,
         "blockers": list(plan.blockers),
         "warnings": list(plan.warnings),
     }
@@ -263,15 +292,21 @@ def build_delivery_status_report(
 
     ci: dict[str, Any] | None = None
     if query_ci:
-        ci = _build_ci_section(root, release.version)
+        declared = ManifestVersion(
+            status=release.version_status,
+            version=release.version,
+            file=release.version_source,
+            detail=release.version_detail,
+        )
+        ci = _build_ci_section(root, declared)
         ci_status = ci.get("status") if ci else None
         if ci is None:
             unverified.append("CI query returned no evidence")
         elif ci_status == "error":
             unverified.append(f"CI query error: {ci.get('error')}")
         elif ci_status == "unknown":
-            unverified.append(f"CI evidence unknown: {ci.get('error')}")
-        elif ci_status == "blocked":
+            unverified.append(f"CI evidence unknown: {ci.get('detail')}")
+        elif ci_status in {"missing", "published"}:
             for item in ci.get("blockers") or []:
                 if item not in blockers:
                     blockers.append(item)
@@ -329,6 +364,9 @@ def build_delivery_status_json(report: DeliveryStatusReport) -> dict[str, Any]:
         },
         "release": {
             "version": report.release.version,
+            "version_source": report.release.version_source,
+            "version_status": report.release.version_status,
+            "version_detail": report.release.version_detail,
             "notes_path": report.release.notes_path,
             "notes_present": report.release.notes_present,
             "branch_ok": report.release.branch_ok,
@@ -355,6 +393,8 @@ def render_delivery_status(report: DeliveryStatusReport) -> str:
         "",
         "Release",
         f"  version: {report.release.version or 'unknown'}",
+        f"  version source: {report.release.version_source or '-'} "
+        f"({report.release.version_status})",
         f"  notes: {report.release.notes_path or '-'} "
         f"({'present' if report.release.notes_present else 'missing'})",
         f"  branch ok: {'yes' if report.release.branch_ok else 'no'}",
@@ -371,9 +411,11 @@ def render_delivery_status(report: DeliveryStatusReport) -> str:
         lines.append("CI / GitHub release")
         lines.append(f"  queried: {report.ci.get('queried')}")
         lines.append(f"  status: {report.ci.get('status', 'unknown')}")
-        if "error" in report.ci:
+        if report.ci.get("error"):
             lines.append(f"  error: {report.ci['error']}")
         else:
+            if report.ci.get("detail"):
+                lines.append(f"  detail: {report.ci['detail']}")
             lines.append(f"  state: {report.ci.get('state')}")
             lines.append(f"  can_create: {'yes' if report.ci.get('can_create') else 'no'}")
     if report.blockers:

@@ -14,7 +14,7 @@ from devxkit.catalog.discovery import build_catalog
 from devxkit.ci import runner as ci_runner
 from devxkit.ecosystem import host, repo, snapshot
 from devxkit.ecosystem.models import Scrubber
-from devxkit.gitnexus.inventory import InventoryError, load_inventory
+from devxkit.gitnexus.inventory import InventoryError, RepoEntry, load_inventory
 from devxkit.main import app
 from tests.test_ci_runner import IDENT, make_repo
 
@@ -287,6 +287,12 @@ def test_network_opt_in_reads_exact_head_checks_and_survives_failures(
     from devxkit.tasks import github_source as gs
 
     root, head = make_repo(tmp_path, ["true"])
+    (root / "package.json").write_text(
+        '{"name":"sample-app","version":"1.2.3"}\n', encoding="utf-8"
+    )
+    _git(root, "add", "package.json")
+    _git(root, "commit", "-q", "-m", "manifest")
+    head = _git(root, "rev-parse", "HEAD")
     _git(root, "remote", "add", "origin", "https://user:s3cr3t-pass@github.com/acme/widget.git")
     calls: list[str] = []
 
@@ -319,6 +325,32 @@ def test_network_opt_in_reads_exact_head_checks_and_survives_failures(
     text = json.dumps(payload)
     for secret in ("abc123secret", "s3cr3t-pass", "tok:en"):
         assert secret not in text
+
+
+@pytest.mark.parametrize(
+    ("manifest", "expected_status"),
+    [(None, "not_applicable"), ("{not-json", "unknown")],
+)
+def test_delivery_collection_does_not_promote_version_absence_to_error(
+    tmp_path: Path,
+    manifest: str | None,
+    expected_status: str,
+) -> None:
+    root, _ = make_repo(tmp_path, ["true"])
+    (root / "pyproject.toml").unlink(missing_ok=True)
+    if manifest is not None:
+        (root / "package.json").write_text(manifest, encoding="utf-8")
+        _git(root, "add", "package.json")
+        _git(root, "commit", "-q", "-m", "manifest boundary")
+
+    result = repo.collect_delivery(
+        RepoEntry(name="sample", path=root, branch="main"),
+        Scrubber(),
+        repo.Options(network=True),
+    )
+
+    assert result["status"] != "error"
+    assert result["data"]["release_plan"]["status"] == expected_status
 
 
 # ------------------------------------------------- partial failure, redaction
