@@ -9,6 +9,7 @@ browser is opened automatically.
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 from typing import Annotated
 
@@ -111,9 +112,24 @@ def build_command(
     except OutputError as error:
         typer.echo(f"ERROR: {error}", err=True)
         raise typer.Exit(code=2) from None
-    refresh = (
-        DASHBOARD_GENERATOR + (" --network" if network else "") + (" --quota" if quota else "")
-    )
+    refresh_args: list[str] = [*DASHBOARD_GENERATOR.split()]
+    refresh_args.extend(["--output", written["path"]])
+    refresh_args.extend(["--inventory", str(repo_inventory.source.absolute())])
+    for name in repo or []:
+        refresh_args.extend(["--repo", name])
+    if network:
+        refresh_args.append("--network")
+    if quota:
+        refresh_args.append("--quota")
+    refresh_args.extend(["--timeout", str(timeout)])
+    for flag, value in (
+        ("--evidence-dir", evidence_dir),
+        ("--ledger-dir", ledger_dir),
+        ("--route-state-dir", route_state_dir),
+    ):
+        if value is not None:
+            refresh_args.extend([flag, str(value.absolute())])
+    refresh = shlex.join(refresh_args)
     typer.echo(f"Dashboard written to {written['path']} ({written['bytes']} bytes, owner-only)")
     typer.echo(f"Refresh by re-running: {refresh}")
     if not payload["complete"]:

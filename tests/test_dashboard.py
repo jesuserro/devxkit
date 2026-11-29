@@ -9,6 +9,7 @@ distinctions, and the owner-only atomic output contract.
 
 from __future__ import annotations
 
+import shlex
 import stat
 import subprocess
 from collections import Counter
@@ -586,7 +587,15 @@ def test_cli_writes_owner_only_file_with_full_content(tmp_path: Path, opts: repo
     out = tmp_path / "dash.html"
     result = _run_build(tmp_path, {"alpha": root}, out, opts)
     assert result.exit_code == 0, result.output
+    refresh = next(
+        line for line in result.output.splitlines() if line.startswith("Refresh by re-running: ")
+    )
+    argv = shlex.split(refresh.removeprefix("Refresh by re-running: "))
+    assert argv[:3] == ["devxkit", "dashboard", "build"]
+    assert argv[argv.index("--output") + 1] == str(out)
+    assert "--inventory" in argv and "--evidence-dir" in argv
     text = out.read_text(encoding="utf-8")
+    assert str(tmp_path) not in text
     assert text.startswith("<!DOCTYPE html>")
     assert "alpha" in text and "static point-in-time snapshot" in text.lower()
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
@@ -756,3 +765,12 @@ def test_cli_shows_declared_vs_head_tag_mismatch_on_a_real_checkout(
     assert text.exit_code == 0, text.output
     page = (tmp_path / "dash2.html").read_text(encoding="utf-8")
     assert "v0.144.1</code> (1 commits behind HEAD) - historical" in page
+
+
+def test_skipped_sources_are_not_reported_as_all_ok() -> None:
+    from devxkit.dashboard.render import REPO_SOURCE_ORDER, _source_badges
+
+    sources = {name: source("ok", {}) for name in REPO_SOURCE_ORDER}
+    sources[REPO_SOURCE_ORDER[0]] = source("skipped")
+    assert "observed sources ok; some skipped" in _source_badges(sources)
+    assert "all sources ok" not in _source_badges(sources)

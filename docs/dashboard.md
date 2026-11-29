@@ -38,7 +38,9 @@ labels those sources explicitly instead of hiding them.
   font, CDN, image, stylesheet, script, link or tracking reference, and the
   page issues no network requests of any kind.
 - **Static by construction.** The page embeds `generated_at`, the generator
-  and the exact refresh command (with the flags actually used); it states that
+  and a refresh command hint (with network/quota flags). The CLI prints the
+  exact repeatable command with the original inventory, scope, output and options;
+  paths are not embedded in the HTML. The page states that
   it is a point-in-time observation and never refreshes itself.
 
 ## What the page shows

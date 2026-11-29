@@ -77,7 +77,10 @@ def _source_badges(sources: dict[str, Any]) -> str:
         if status in ("error", "stale", "unknown"):
             chips.append(_badge(status, f"{name} {status}"))
     if not chips:
-        chips.append(_badge("ok", "all sources ok"))
+        if any(_env(sources, name).get("status") == "skipped" for name in REPO_SOURCE_ORDER):
+            chips.append(_badge("skipped", "observed sources ok; some skipped"))
+        else:
+            chips.append(_badge("ok", "all sources ok"))
     return " ".join(chips)
 
 
@@ -603,6 +606,7 @@ def _snapshot_section(payload: dict[str, Any]) -> str:
             "Refresh",
             "static snapshot - re-run "
             f"<code>{_esc(_refresh_command(payload))}</code> to refresh; "
+            "use the same inventory, repository scope and output as the original invocation; "
             "this page never refreshes itself",
         )
     )
@@ -747,7 +751,8 @@ def render_dashboard(payload: dict[str, Any]) -> str:
     body.append(
         f'<p class="claim">Generated {_esc(_opt(payload.get("generated_at")))} by '
         f"<code>{_esc(payload.get('generator') or DASHBOARD_GENERATOR)}</code> - "
-        f"refresh: <code>{_esc(_refresh_command(payload))}</code></p>"
+        f"refresh: <code>{_esc(_refresh_command(payload))}</code> "
+        "with the original inventory, scope and output.</p>"
     )
     body.append(
         '<input id="search" class="search" type="search" '

@@ -69,13 +69,12 @@ constraints and install the tool against them:
 ```bash
 # From the released tag checkout; read-only, no dev groups, no project wheel:
 uv export --locked --no-dev --no-emit-project --no-hashes -o constraints.txt
-uv tool install --constraints constraints.txt devxkit==X.Y.Z
+uv tool install --constraints constraints.txt .
 ```
 
 - `--locked` guarantees the export matches `uv.lock` exactly (it fails rather
   than resolving anew).
-- `--no-dev --no-emit-project` yields runtime-only dependencies; the released
-  wheel, not the source checkout, provides the package itself.
+- `--no-dev --no-emit-project` yields runtime-only dependencies; the package is built from the verified released source checkout.
 - `--constraints` pins every transitive dependency to the tested versions
   without adding them as requirements.
 - Verification stays human-owned: `devxkit --version`, a read-only
