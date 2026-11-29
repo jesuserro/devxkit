@@ -201,6 +201,50 @@ chmod 644 "$shared"
 check "event refuses a group-readable receipt" 1 bash -c 'cd "$0" && devxkit event poll --source worker-receipts --receipt "$1" --ledger-dir "$2" --json' "$W/delivery-consumer" "$shared" "$W/event-ledger"
 expect 'malformed_receipt'
 
+# --- agent routing (pure plan from declared policy + saved quota; no launch) --
+printf '#!/bin/sh\nexit 99\n' >"$W/bin/codex"
+chmod +x "$W/bin/codex"
+cat >"$W/route-policy.toml" <<'POLICY'
+[devxkit.routing]
+schema_version = 1
+subscription_only = true
+
+[[devxkit.routing.candidates]]
+provider = "codex"
+model = "gpt-x"
+billing = "subscription"
+capabilities = ["implement"]
+max_complexity = "high"
+priority = 10
+POLICY
+stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+reset_epoch=$(( $(date -u +%s) + 3600 ))
+printf '{"generated_at": "%s", "providers": [{"provider": "codex", "quota": {"status": "available", "windows": [{"name": "primary", "percent_remaining": 80, "freshness": "fresh", "resets_at": "%s", "resets_at_epoch": %s}]}}]}\n' \
+	"$stamp" "$(date -u -d "@$reset_epoch" +%Y-%m-%dT%H:%M:%SZ)" "$reset_epoch" >"$W/route-quota.json"
+check "route plan selects verified provider" 0 bash -c 'cd "$0" && devxkit route plan --policy "$1" --quota-file "$2" --capability implement --state-dir "$3" --json' "$W/delivery-consumer" "$W/route-policy.toml" "$W/route-quota.json" "$W/route-state"
+expect '"selected"'
+expect '"launched": false'
+expect '"fallback": null'
+[[ ! -e "$W/route-state" ]] && { pass=$((pass + 1)); echo "PASS    route plan created no state"; } ||
+	{ fail=$((fail + 1)); echo "FAIL    route plan created state"; }
+check "route plan has no route without capability" 1 bash -c 'cd "$0" && devxkit route plan --policy "$1" --quota-file "$2" --capability review --json' "$W/delivery-consumer" "$W/route-policy.toml" "$W/route-quota.json"
+expect 'capability_missing:review'
+expired_epoch=$(( $(date -u +%s) - 3600 ))
+printf '{"generated_at": "%s", "providers": [{"provider": "codex", "quota": {"status": "available", "windows": [{"name": "primary", "percent_remaining": 80, "freshness": "fresh", "resets_at": "%s", "resets_at_epoch": %s}]}}]}\n' \
+	"$stamp" "$(date -u -d "@$expired_epoch" +%Y-%m-%dT%H:%M:%SZ)" "$expired_epoch" >"$W/route-expired.json"
+check "route plan treats a passed reset epoch as not fresh" 1 bash -c 'cd "$0" && devxkit route plan --policy "$1" --quota-file "$2" --capability implement --json' "$W/delivery-consumer" "$W/route-policy.toml" "$W/route-expired.json"
+expect 'quota_unverified'
+printf '{"generated_at": "%s", "providers": [{"provider": "codex", "quota": {"status": "available", "windows": [{"name": "primary", "percent_remaining": 80, "freshness": "fresh", "resets_at": "%s", "resets_at_epoch": %s}]}}]}\n' \
+	"$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" "$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)" "$(( $(date -u +%s) + 7200 ))" >"$W/route-future.json"
+check "route plan rejects a future-dated quota snapshot" 2 bash -c 'cd "$0" && devxkit route plan --policy "$1" --quota-file "$2" --capability implement --json' "$W/delivery-consumer" "$W/route-policy.toml" "$W/route-future.json"
+expect 'future'
+check "route claim refuses a missing process" 1 bash -c 'cd "$0" && devxkit route claim --task 22 --worker w --provider codex --model gpt-x --pid 999999 --expected-head "$3" --policy "$1" --state-dir "$2" --json' "$W/delivery-consumer" "$W/route-policy.toml" "$W/route-state" "$ci_head"
+expect 'process_missing'
+check "route status reads no reservation" 0 bash -c 'cd "$0" && devxkit route status --state-dir "$1" --json' "$W/delivery-consumer" "$W/route-state"
+expect '"reservation": null'
+[[ ! -e "$W/route-state" ]] && { pass=$((pass + 1)); echo "PASS    route dry paths created no state"; } ||
+	{ fail=$((fail + 1)); echo "FAIL    route dry paths created state"; }
+
 # --- simulated GitNexus (native status + analyze writing repoPath) ----------
 cat >"$W/bin/gitnexus" <<'GNX'
 #!/usr/bin/env bash

@@ -181,6 +181,7 @@ def test_director_flow_skill_is_packaged_with_references_and_privacy_safe() -> N
     assert references == {
         "checklists.md",
         "case-study.md",
+        "continuity.md",
         "herdr-observation.md",
         "skill-lifecycle.md",
     }
