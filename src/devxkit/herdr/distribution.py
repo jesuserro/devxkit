@@ -193,7 +193,9 @@ def reconcile_cockpit(
 
 
 def status_payload(status: CockpitStatus) -> dict[str, object]:
+    needs_link = status.state != "current"
     return {
+        "next_action": "devxkit herdr cockpit link" if needs_link else None,
         "plugin_id": COCKPIT_PLUGIN_ID,
         "state": status.state,
         "source": str(status.source),

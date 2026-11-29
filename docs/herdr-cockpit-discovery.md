@@ -1,0 +1,89 @@
+# Herdr cockpit discovery (v1.1, issue #9)
+
+Evidence-based decision for observing agents launched by DevXKit or an authorized
+headless director. Evidence is synthetic: deterministic shell fixtures, fake
+secrets, throwaway paths. No raw logs, no model calls, no paid fallback.
+
+## Baseline verified locally (WSL)
+
+| Item | Observed |
+| --- | --- |
+| Herdr client | 0.9.5, channel stable, protocol 22 (Nix store binary) |
+| Herdr server (default socket) | not running; never started, stopped or touched |
+| Registered `jesuserro.cockpit` | **stale**: points at a removed legacy `devx` uv-tool path |
+| Canonical source | the installed `devxkit` wheel's `assets/herdr/jesuserro-cockpit` |
+| Upstream | `herdrdev/herdr` v0.9.5 (2026-10-14), Apache-2.0 |
+
+**Reconciliation.** The stale record is not a code defect: `devxkit herdr cockpit link`
+already classifies it as `stale` and relinks to the canonical wheel source (use
+`--dry-run` first). `status` is read-only and now also reports `next_action`. Applying
+the link is an operator action on the default Herdr config; this slice did not run it.
+Note the registration is a filesystem path inside a uv tool environment, so it must be
+re-linked after any tool reinstall (the old `devx` tool removal is exactly this failure).
+
+## Isolation method
+
+`HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `HERDR_SOCKET_PATH` pointed at a temp
+directory (verified: `plugin list` is empty there; default `~/.config/herdr` mtimes
+unchanged). Seed an empty `.zshrc` in the temp HOME or zsh's first-run wizard swallows
+the first command. `herdr server` was started with `setsid`, stopped only by its own
+socket afterwards. Named `--session` is the lighter alternative when sharing a HOME.
+
+## Experiments
+
+| Scenario | Result |
+| --- | --- |
+| Two workspaces, two git worktrees, concurrent fixtures | Both streamed independently; `pane list` gives exact `cwd` per pane |
+| Live output | `pane wait-output --match` and `pane read --source recent-unwrapped` returned live lines |
+| Interactive TUI client on a pty | Attached and rendered both workspaces |
+| Detach (client killed twice) | Server and both workloads kept running; second client reattached to the same state |
+| Pane/workspace close | Ends only that pane's process (the pane owns it) |
+| Non-agent pane state | `agent_status: unknown`, `agent: null`; no completion inferred |
+| `herdr pane read` content | **Raw**: a fake token appeared unredacted |
+| `pane list` agent fields | `agent`, `agent_status` (`idle/working/blocked/done/unknown`) and `agent_session {kind: id\|path, value}` |
+
+Not tested: real Codex/Claude/Cursor/OpenCode panes (would need model calls; deferred to
+the next slice). Detach independence applies to Herdr-hosted processes; an agent started
+*outside* Herdr is outside its lifecycle and visible only through `devxkit agent status`.
+
+## Comparison
+
+| Option | Evidence | Verdict |
+| --- | --- | --- |
+| **Native Herdr 0.9.5** | Apache-2.0, active, has all capabilities needed above, already the WSK-pinned runtime | **Use** |
+| "Herdr Tower" | *Not an upstream product.* GitHub has unrelated community repos of that name: `orascope/herdr-tower` (Apache-2.0, Rust sidebar), `rubenmarcus/herdr-tower` (MIT, checkout leases), `qingfengzxr/herdr-tower` (MIT, Claude skill), `hasangilak/herdr-tower` (no license file, orchestrator). All 0 stars, weeks old | Not adopted; the orchestrator/lease variants contradict the no-orchestrator rule, and the unlicensed one cannot be reused |
+| Orca (`stablyai/orca`) | MIT, Electron desktop IDE with worktree fan-out; Linux AppImage/deb exist. A GUI IDE that launches agents | Different product class (launcher/IDE); not needed for observation; unverified under WSL GUI |
+| tmux 3.8 | ISC, ubiquitous, 3.4 installed locally | Valid headless fallback and used here only as a pty host; no agent-state awareness |
+
+Licenses stay separate: DevXKit is Apache-2.0, Herdr is Apache-2.0 and invoked as an
+external binary, Orca MIT and tmux ISC are not bundled, and no third-party code was copied.
+
+## Decision
+
+Keep native Herdr. Reuse the existing plugin as-is for the DC pane; add one thin,
+read-only adapter instead of a new dashboard or launcher:
+
+```bash
+devxkit herdr cockpit panes [--session NAME] [--read N] [--json]
+```
+
+It lists live panes with exact `cwd` → repo root / worktree, Herdr's state verbatim
+(anything unrecognised is `unknown`), a session reference when Herdr reports an `id`
+(never a transcript path), and a **suggested** `devxkit agent tail ...` command only for
+agents whose tail contract exists (Codex, Claude, OpenCode; never Cursor). `--read N`
+(≤ 200) passes Herdr output through the existing tail sanitiser (ANSI/control stripping
+and secret redaction). It never starts a server (exit 3 when none), sends input, closes
+panes or mutates configuration.
+
+## Next slice proposal
+
+1. Run `devxkit herdr cockpit link` on the operator's workstation (explicit action).
+2. Interactive proof with one real agent per kind inside Herdr, using the least costly
+   prompt, verifying `agent_session` population and `blocked` detection.
+3. Optional: `herdr agent explain`/hooks integration only if (2) shows gaps.
+
+## WSK handoff (not edited here)
+
+None required for this slice. Optionally, after a DevXKit release is pinned, WSK
+materialization may call `devxkit herdr cockpit status --json` and act on
+`next_action`; it must not supply its own plugin path.
