@@ -15,6 +15,7 @@ from .distribution import (
     reconcile_cockpit,
     status_payload,
 )
+from .panes import collect_panes
 
 app = typer.Typer(help="Manage DevXKit-owned Herdr integrations.", no_args_is_help=True)
 cockpit_app = typer.Typer(
@@ -37,6 +38,45 @@ def status_command(json_output: JSON_OUTPUT_OPTION = False) -> None:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
         return
     _render_status(payload)
+    if payload.get("next_action"):
+        typer.echo(f"Next: {payload['next_action']} (--dry-run first; status never mutates)")
+
+
+@cockpit_app.command("panes")
+def panes_command(
+    session: Annotated[
+        str | None,
+        typer.Option("--session", help="Named Herdr session (default: the default socket)."),
+    ] = None,
+    read: Annotated[
+        int,
+        typer.Option("--read", help="Also show the last N redacted output lines per pane."),
+    ] = 0,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """List live panes with exact cwd/worktree identity (read-only; never starts Herdr)."""
+    try:
+        snapshot = collect_panes(session=session, read_lines=read)
+    except HerdrDistributionError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if json_output:
+        typer.echo(json.dumps(snapshot, indent=2, ensure_ascii=False, sort_keys=True))
+    elif snapshot["server"] != "running":
+        typer.echo("Herdr server: not running")
+    else:
+        for pane in snapshot["panes"]:
+            kind = "worktree" if pane["worktree"] else ("repo" if pane["repo_root"] else "no-repo")
+            typer.echo(
+                f"{pane['pane_id']}  state={pane['state']}  agent={pane['agent'] or '-'}  "
+                f"{kind}  {pane['repo_root'] or pane['cwd'] or '?'}"
+            )
+            if pane["tail_hint"]:
+                typer.echo(f"    tail: {pane['tail_hint']}")
+            for line in pane.get("output", []):
+                typer.echo(f"    | {line}")
+    if snapshot["server"] != "running":
+        raise typer.Exit(code=3)
 
 
 @cockpit_app.command("link")

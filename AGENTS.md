@@ -78,6 +78,7 @@ Run these native commands for ordinary work. The prepared-slice interface
 - `docs/project-adoption.md` — `.project.toml` and adoption diagnostics.
 - `docs/agent-observability.md` — `devxkit agent status` / `tail` contracts.
 - `docs/gitnexus-operations.md` — explicit inventory and refresh semantics.
+- `docs/herdr-cockpit-discovery.md` — v1.1 Herdr evidence, decision and `cockpit panes`.
 - `docs/ownership.md` — DevXKit vs WorkstationKit ownership.
 - `docs/workstationkit-reconciliation.md` — active, compatibility, generic, and historical references.
 - `docs/cutover-manifest.md` — compatibility/cutover notes.

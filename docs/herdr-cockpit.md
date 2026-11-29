@@ -47,6 +47,14 @@ the DevXKit-owned source, the temporary
 `herdr/plugins/jesuserro-cockpit/` compatibility copy can be removed after consumer tests pass. Rerun `devxkit herdr cockpit link` after a DevXKit upgrade
 if the installed package path changes.
 
+Read-only pane identity and redacted output (never starts a server):
+
+```bash
+devxkit herdr cockpit panes --read 20
+```
+
+Evidence and decision: [herdr-cockpit-discovery.md](herdr-cockpit-discovery.md).
+
 For low-level Herdr diagnostics, the wrapped commands remain available:
 
 ```bash

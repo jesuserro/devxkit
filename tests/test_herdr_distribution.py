@@ -229,3 +229,21 @@ def test_cli_status_json_reports_resolved_source(
     assert payload["state"] == "current"
     assert payload["source"] == str(source)
     assert payload["registered_source"] == str(source)
+
+
+def test_status_payload_points_stale_registration_at_link(tmp_path: Path) -> None:
+    from devxkit.herdr.distribution import status_payload
+
+    source = _source(tmp_path)
+    gone = tmp_path / "removed-legacy-tool" / "cockpit"
+    deps = HerdrDeps(
+        which=lambda _n: "/bin/herdr",
+        run=lambda _argv, **_k: _completed(_plugin_payload(gone)),
+    )
+    stale = status_payload(inspect_cockpit(source=source, deps=deps))
+    assert stale["state"] == "stale" and stale["next_action"] == "devxkit herdr cockpit link"
+    deps = HerdrDeps(
+        which=lambda _n: "/bin/herdr",
+        run=lambda _argv, **_k: _completed(_plugin_payload(source)),
+    )
+    assert status_payload(inspect_cockpit(source=source, deps=deps))["next_action"] is None
