@@ -20,6 +20,7 @@ lives in `pyproject.toml`.
 | Capability catalog | `devxkit agent capabilities --json` |
 | Knowledge sources | `devxkit knowledge sources` |
 | Delivery readiness | `devxkit delivery status` |
+| Exact-head local gate | `devxkit ci plan` / `devxkit ci run --expected-head SHA` |
 | Skill catalog | `devxkit skills list` |
 | Director procedure | `devxkit skills show devxkit-director-flow` |
 | Human/AI HTML catalog | `devxkit catalog export PATH` |
@@ -86,6 +87,7 @@ Run these native commands for ordinary work. The prepared-slice interface
 - `docs/cutover-manifest.md` — compatibility/cutover notes.
 - `docs/cross-verification.md` — read-only cross-verification checklist.
 - `docs/validation.md` — canonical local gate and clean-HOME wheel smoke.
+- `docs/local-ci.md` — `devxkit ci` exact-revision local runner, evidence and limits.
 - `releases/README.md` — public release and private milestone distinction.
 - `docs/devxkit-migration.md` — configuration bridges and consumer cutover guidance.
 

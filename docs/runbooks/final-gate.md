@@ -3,7 +3,9 @@
 Current workflow for the public DevXKit release. Applies to a task authorized for integration.
 
 1. Review the exact implementation HEAD and diff; resolve failures (do not
-   deselect tests to manufacture PASS). Run the repository canonical commands.
+   deselect tests to manufacture PASS). Run the repository canonical commands
+   (optionally via `devxkit ci run --expected-head <sha>`; its local evidence
+   never substitutes for the hosted checks in step 3).
 2. Push the reviewed branch and open an ordinary PR. GitHub Actions starts
    automatically; no comment, callback, delivery marker or manual dispatch.
 3. Verify current PR HEAD, base and all applicable jobs, including wheel smoke.

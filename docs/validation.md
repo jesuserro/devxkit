@@ -18,6 +18,14 @@ service. PostgreSQL integration tests require `DEVXKIT_TEST_DATABASE_URL`;
 Playwright E2E requires `DEVXKIT_PLAYWRIGHT_E2E=1`. Leave these unset for a
 standalone run. Other platform-specific skips are reported by pytest.
 
+## Exact-head local runner
+
+`devxkit ci run --expected-head <full-sha>` runs the same commands from
+`.project.toml` in a clean worktree, stops at the first failure and writes
+private evidence (durations, exit codes, log hashes). See
+[local-ci.md](local-ci.md). It does not replace the wheel smoke below or hosted
+CI.
+
 ## Clean-HOME wheel smoke
 
 This builds the wheel and installs it only into a disposable validation venv,
