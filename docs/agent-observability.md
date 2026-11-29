@@ -61,7 +61,7 @@ output. Raced or unreadable entries are skipped, not guessed.
 ```text
 devxkit agent tail codex [--latest | --pid PID | --session ID] [--lines N]
                  [--start-ticks TICKS] [--follow-log] [--no-follow]
-                 [--timeout SECONDS] [--cwd DIR] [--codex-home DIR]
+                 [--timeout SECONDS] [--cwd DIR] [--codex-home DIR] [--exact-cwd]
 ```
 
 Source: native Codex JSONL under `$CODEX_HOME/sessions` (default `~/.codex`),
@@ -96,6 +96,10 @@ Selection:
   hold exactly one rollout file open. A PID that merely shares a cwd is
   refused ("cannot prove binding"). Writers that append and close the rollout file cannot satisfy this binding;
   use `--latest --follow-log` / `--session ID --follow-log` instead.
+- **`--exact-cwd`** — with `--session FULL_ID` and an explicit `--cwd`: refuse prefixes
+  and require the rollout's native cwd to equal `--cwd` exactly (used by the explicit
+  Herdr observer; other agents refuse the flag). `--start-ticks` is likewise refused
+  by every agent but Codex, and `--pid` binds the same verified `pid:starttime` process.
 - **`--start-ticks TICKS`** — only with `--pid`; additionally requires the exact
   `/proc/PID/stat` starttime observed by the caller, so a recycled PID fails
   closed. `devxkit herdr cockpit observe` always supplies this identity guard.

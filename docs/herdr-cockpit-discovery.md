@@ -60,7 +60,9 @@ external binary, Orca MIT and tmux ISC are not bundled, and no third-party code 
 
 ## Decision
 
-Keep native Herdr. Reuse the existing plugin as-is for the DC pane; add one thin,
+Keep native Herdr. *Historical (#9) wording: this said to reuse the plugin for a
+Desktop Commander (DC) pane. That pane was retired and the plugin (#12) is inert: it
+declares no panes, actions or hooks, so nothing here depends on it.* Add one thin,
 read-only adapter instead of a new dashboard or launcher:
 
 ```bash
@@ -89,8 +91,9 @@ inode/device open. The native session cwd must exactly equal the process cwd.
 It creates or reuses an ordinary `DXK observe …` Herdr workspace that owns only a
 bounded, sanitized `devxkit agent tail`; it never reports the pane as the external
 agent, sends input, closes the worker, or starts a server. Repeat the command for
-an explicit sync after timeout or observer closure. Claude/OpenCode live mappings,
-Cursor session mapping, and append/close Codex writers remain explicit unknowns.
+an explicit sync after timeout or observer closure. Claude/OpenCode live mappings and
+Cursor session mapping remain explicit unknowns for automatic discovery;
+append/close Codex writers are covered by the explicit hook below.
 
 Isolated WSL proof used Herdr 0.9.5 with temporary HOME/XDG/socket state, two
 synthetic Git projects, two external process identities, and two distinct native
@@ -104,6 +107,34 @@ Herdr configuration was used.
 The operator may still run `devxkit herdr cockpit link --dry-run` followed by
 `link` to reconcile the stale plugin record described above. Observation itself
 does not require a new plugin hook, daemon, launcher, or WorkstationKit change.
+
+## Issue #15: explicit launch evidence and integration audit
+
+`observe --agent codex|claude|opencode --agent-session FULL_ID --cwd EXACT_WORKTREE`
+(see [herdr-cockpit.md](herdr-cockpit.md)) lets a director that already knows the
+provider session id create a log-only observer without a PID claim. It reuses #13's
+Claude follow, Codex `--follow-log` and OpenCode `--watch`, after verifying the exact
+id and cwd against native files/DB; Cursor stays unsupported.
+
+Integration audit of the combined #10/#13 tree found and fixed:
+
+- `--start-ticks` was silently ignored by Claude/OpenCode/Cursor tails; it is now a
+  usage error outside `codex --pid`.
+- `--pid` binding compared a bare PID with open-rollout evidence; it now compares the
+  verified `pid:starttime` identity of the same attached process.
+- The observer reported a busy, label-matched workspace as "observer already active";
+  it now says the pane is busy, untouched and not verified as this observer.
+- Codex `--session` never checked cwd; the explicit hook adds `--exact-cwd` (full id and
+  exact native cwd, fail closed) without changing default `tail` behavior.
+
+Live evidence (isolated Herdr 0.9.5; temp HOME/XDG/`HERDR_SOCKET_PATH`, empty plugin
+registry verified, default `~/.config/herdr` listing unchanged afterwards): the real
+native session of the implementing Claude Code process was observed read-only via
+`--agent claude`; the pane streamed its sanitized assistant text with
+"log-file follow only, no process identity claimed", a repeat call reused the single
+workspace, and a wrong cwd failed closed (exit 3). Codex and OpenCode paths are covered
+by synthetic fixtures only; no extra model was run. The director performs the live
+default-Herdr gate.
 
 ## WSK handoff (not edited here)
 

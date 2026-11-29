@@ -730,7 +730,9 @@ def resolve(args: argparse.Namespace, sessions: list[Session], procfs: ProcFS) -
                 "(it may have exited or been reused)"
             )
             return None
-        bound = [s for s in sessions if any(p.pid == args.pid for p in s.live)]
+        # Bind against the very process just verified (pid AND start ticks), never a bare PID.
+        target = procs[0].identity
+        bound = [s for s in sessions if any(p.identity == target for p in s.live)]
         if len(bound) == 1:
             return bound[0]
         if not bound:
@@ -1490,6 +1492,12 @@ def cmd_tail_opencode(args: argparse.Namespace) -> int:
 
 
 def cmd_tail(args: argparse.Namespace) -> int:
+    if args.start_ticks is not None and args.agent != "codex":
+        note(f"--start-ticks is only meaningful with codex --pid; {args.agent!r} refuses it")
+        return EXIT_USAGE
+    if getattr(args, "exact_cwd", False) and args.agent != "codex":
+        note("--exact-cwd applies to codex --session only (other agents always verify cwd)")
+        return EXIT_USAGE
     if args.agent == "claude":
         return cmd_tail_claude(args)
     if args.agent == "opencode":
@@ -1529,8 +1537,20 @@ def cmd_tail(args: argparse.Namespace) -> int:
     root_real = os.path.realpath(root)
     sessions = scan_sessions(root)
     attach_live(sessions, procfs, root_real)
+    if getattr(args, "exact_cwd", False) and not (
+        args.session and args.cwd and not args.pid and not args.latest
+    ):
+        note("--exact-cwd requires --session FULL_ID and an explicit --cwd")
+        return EXIT_USAGE
     sel = resolve(args, sessions, procfs)
     if sel is None:
+        return EXIT_UNRESOLVED
+    if getattr(args, "exact_cwd", False) and (
+        sel.session_id != args.session
+        or sel.cwd is None
+        or os.path.realpath(sel.cwd) != os.path.realpath(args.cwd)
+    ):
+        note("native session id/cwd do not match exactly (fail closed)")
         return EXIT_UNRESOLVED
     fd = safe_open(root_real, sel.path)
     if fd is None:
@@ -1720,6 +1740,12 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         f"ends only at timeout/rotation (default {FOLLOW_LOG_DEFAULT_TIMEOUT:g}s)",
     )
     tl.add_argument("--no-follow", action="store_true", help="print history and exit")
+    tl.add_argument(
+        "--exact-cwd",
+        action="store_true",
+        help="codex --session only: require the FULL session id and its native cwd to equal "
+        "--cwd exactly, else fail closed (used by the explicit Herdr observer)",
+    )
     tl.add_argument("--timeout", type=float, default=None, help="stop following after SECONDS")
     tl.add_argument("--cwd", default=None, help="project directory (default: current directory)")
     tl.add_argument(

@@ -1784,3 +1784,41 @@ def test_module_ships_no_host_paths_or_dotfiles_dependency():
     assert "/home/" not in src
     assert "~/dotfiles" not in src
     assert "DOTFILES" not in src
+
+
+# ------------------------------------------------- #15 integration audit
+
+
+def test_pid_with_matching_start_ticks_binds_same_attached_process(fx):
+    a = fx.repo("a")
+    s = fx.session(SID_A, a, [msg("bound")])
+    fx.process(10, "/bin/codex", a, start=500, fds=[s])
+    r = tail(fx, "--pid", "10", "--start-ticks", "500", "--no-follow", cwd=a)
+    assert r.returncode == 0 and "bound" in r.stdout and "live 10:500" in r.stderr
+
+
+def test_start_ticks_never_silently_accepted_by_other_agents(fx):
+    a = fx.repo("a")
+    home = _claude(fx.tmp, a)
+    r = _ctail(fx, home, a, "--session", CSID, "--start-ticks", "5")
+    assert r.returncode == obs.EXIT_USAGE and "--start-ticks" in r.stderr and r.stdout == ""
+    db = _opencode(fx.tmp, a)
+    r = _otail(fx, db, a, "--latest", "--start-ticks", "5")
+    assert r.returncode == obs.EXIT_USAGE and "--start-ticks" in r.stderr and r.stdout == ""
+    r = run_cli(fx, "tail", "cursor", "--start-ticks", "5")
+    assert r.returncode == obs.EXIT_USAGE and "--start-ticks" in r.stderr
+
+
+def test_codex_exact_cwd_requires_full_id_and_matching_cwd(fx):
+    a, b = fx.repo("a"), fx.repo("b")
+    fx.session(SID_A, a, [msg("mine")])
+    ok = tail(fx, "--session", SID_A, "--exact-cwd", "--no-follow", cwd=a)
+    assert ok.returncode == 0 and "mine" in ok.stdout
+    wrong = tail(fx, "--session", SID_A, "--exact-cwd", "--no-follow", cwd=b)
+    assert wrong.returncode == obs.EXIT_UNRESOLVED and wrong.stdout == ""
+    prefix = tail(fx, "--session", SID_A[:12], "--exact-cwd", "--no-follow", cwd=a)
+    assert prefix.returncode == obs.EXIT_UNRESOLVED and prefix.stdout == ""
+    latest = tail(fx, "--latest", "--exact-cwd", "--no-follow", cwd=a)
+    assert latest.returncode == obs.EXIT_USAGE
+    other = _ctail(fx, fx.tmp, a, "--session", CSID, "--exact-cwd")
+    assert other.returncode == obs.EXIT_USAGE and "--exact-cwd" in other.stderr

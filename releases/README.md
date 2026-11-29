@@ -10,5 +10,6 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
-[DevXKit v1.0.1](v1.0.1.md) is the current patch candidate in the source tree.
-Its note does not claim publication, CI, or consumer activation.
+[DevXKit v1.1.0](v1.1.0-candidate.md) is the current release candidate in the
+source tree; its note does not claim publication, CI, or consumer activation.
+[DevXKit v1.0.1](v1.0.1.md) remains the preceding patch candidate note.
