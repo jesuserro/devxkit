@@ -888,6 +888,292 @@ def test_claude_scan_bound_fails_closed(fx, monkeypatch):
     assert obs.cmd_tail_claude(a) == obs.EXIT_UNRESOLVED
 
 
+# ------------------------------------------------- claude --follow-log
+
+
+def _crec(cwd, text, sid=CSID, side=False, kind="assistant"):
+    return {
+        "type": kind,
+        "isSidechain": side,
+        "cwd": str(cwd),
+        "sessionId": sid,
+        "message": {"role": kind, "content": [{"type": "text", "text": text}]},
+    }
+
+
+def _cline(rec):
+    return json.dumps(rec).encode() + b"\n"
+
+
+def _cfollow_setup(fx):
+    cwd = fx.tmp / "proj"
+    cwd.mkdir(exist_ok=True)
+    home = _claude(fx.tmp, cwd, records=[_crec(cwd, "history")])
+    path = home / "projects" / obs.re.sub(r"[^A-Za-z0-9]", "-", str(cwd)) / f"{CSID}.jsonl"
+    return cwd, home, path
+
+
+def _crun(cwd, home, path, sleep, timeout="30", clock=None, extra=()):  # noqa: ARG001
+    import argparse
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    args = obs.build_parser().parse_args(
+        [
+            "tail",
+            "claude",
+            "--session",
+            CSID,
+            "--follow-log",
+            "--timeout",
+            timeout,
+            "--cwd",
+            str(cwd),
+            "--claude-home",
+            str(home),
+            *extra,
+        ]
+    )
+    assert isinstance(args, argparse.Namespace)
+    real_follow = obs.follow
+    kw = {"sleep": sleep}
+    if clock:
+        kw["clock"] = clock
+
+    def patched(*a, **k):
+        return real_follow(*a, **{**k, **kw})
+
+    out, err = io.StringIO(), io.StringIO()
+    orig = obs.follow
+    obs.follow = patched
+    try:
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = obs.cmd_tail_claude(args)
+    finally:
+        obs.follow = orig
+    return rc, out.getvalue(), err.getvalue()
+
+
+def test_claude_follow_complete_partial_and_filtered_appends(fx):
+    cwd, home, path = _cfollow_setup(fx)
+    steps = iter(range(20))
+    whole = _cline(_crec(cwd, "second"))
+
+    def sleep(_):
+        i = next(steps)
+        with open(path, "ab") as fh:
+            if i == 0:  # complete record + hostile records + half of a record
+                fh.write(_cline(_crec(cwd, "first")))
+                fh.write(_cline(_crec(cwd, "SIDE", side=True)))
+                fh.write(_cline(_crec(cwd, "USERTEXT", kind="user")))
+                fh.write(_cline(_crec(cwd, "WRONGSID", sid="x")))
+                fh.write(_cline(_crec("/other", "WRONGCWD")))
+                fh.write(whole[:15])
+            elif i == 1:
+                fh.write(whole[15:])
+            elif i == 2:
+                fh.write(b'{"type":"assistant","message":')  # unterminated, never completes
+
+    t = [0.0]
+
+    def clock():
+        return t[0]
+
+    def tick(x):
+        t[0] += 1.0
+        sleep(x)
+
+    rc, out, err = _crun(cwd, home, path, tick, timeout="6", clock=clock)
+    assert rc == obs.EXIT_TIMEOUT
+    assert out.splitlines() == ["history", "first", "second"]
+    for bad in ("SIDE", "USERTEXT", "WRONGSID", "WRONGCWD"):
+        assert bad not in out + err
+    assert "no process identity claimed" in err
+    assert "success" not in err and "complete" not in err
+
+
+def test_claude_follow_partial_tail_in_history_is_resumed(fx):
+    cwd, home, path = _cfollow_setup(fx)
+    whole = _cline(_crec(cwd, "late"))
+    with open(path, "ab") as fh:
+        fh.write(whole[:20])  # partial line present when follow starts
+    t = [0.0]
+    steps = iter(range(5))
+
+    def sleep(_):
+        t[0] += 1.0
+        if next(steps) == 0:
+            with open(path, "ab") as fh:
+                fh.write(whole[20:])
+
+    rc, out, _ = _crun(cwd, home, path, sleep, timeout="4", clock=lambda: t[0])
+    assert rc == obs.EXIT_TIMEOUT and out.splitlines() == ["history", "late"]
+
+
+def test_claude_follow_redacts_and_never_prints_tools_or_thinking(fx):
+    cwd, home, path = _cfollow_setup(fx)
+    t = [0.0]
+    steps = iter(range(5))
+    rec = _crec(cwd, "key ghp_" + "a" * 36 + "\npassword=hunter2x")
+    rec["message"]["content"] += [
+        {"type": "thinking", "thinking": "THINK"},
+        {"type": "tool_use", "input": {"x": "TOOLDATA"}},
+        {"type": "tool_result", "content": "TOOLRES"},
+    ]
+
+    def sleep(_):
+        t[0] += 1.0
+        if next(steps) == 0:
+            with open(path, "ab") as fh:
+                fh.write(_cline(rec))
+
+    rc, out, err = _crun(cwd, home, path, sleep, timeout="3", clock=lambda: t[0])
+    assert rc == obs.EXIT_TIMEOUT
+    for bad in ("ghp_", "hunter2x", "THINK", "TOOLDATA", "TOOLRES"):
+        assert bad not in out + err
+    assert "[REDACTED]" in out
+
+
+def test_claude_follow_timeout_bounded_under_continuous_writes(fx):
+    cwd, home, path = _cfollow_setup(fx)
+    t = [0.0]
+
+    def sleep(_):
+        t[0] += 0.4
+        with open(path, "ab") as fh:
+            fh.write(_cline(_crec(cwd, f"x{t[0]}")))
+
+    rc, _out, err = _crun(cwd, home, path, sleep, timeout="1", clock=lambda: t[0])
+    assert rc == obs.EXIT_TIMEOUT and "timeout" in err
+
+
+def test_claude_follow_rotation_and_truncation_stop(fx):
+    cwd, home, path = _cfollow_setup(fx)
+
+    def rotate(_):
+        other = path.with_name("moved")
+        other.write_bytes(_cline(_crec(cwd, "NEWFILE")))
+        os.replace(other, path)
+
+    rc, out, err = _crun(cwd, home, path, rotate)
+    assert rc == obs.EXIT_UNRESOLVED and "NEWFILE" not in out and "rotated" in err
+
+    cwd, home, path = _cfollow_setup(fx)
+    rc, out, err = _crun(cwd, home, path, lambda _: path.write_bytes(b""))
+    assert rc == obs.EXIT_UNRESOLVED and "truncated" in err
+
+
+def test_claude_follow_oversized_record_skipped_without_leak(fx):
+    cwd, home, path = _cfollow_setup(fx)
+    smuggled = _cline(_crec(cwd, "SMUGGLED"))
+    oversized = b'{"pad":"' + b"A" * (obs.MAX_LINE + 10) + b'",' + smuggled[1:]
+    t = [0.0]
+    steps = iter(range(10))
+
+    def sleep(_):
+        t[0] += 1.0
+        i = next(steps)
+        with open(path, "ab") as fh:
+            if i == 0:
+                fh.write(oversized[: obs.MAX_LINE + 20])
+            elif i == 1:
+                fh.write(oversized[obs.MAX_LINE + 20 :] + _cline(_crec(cwd, "after")))
+
+    rc, out, _ = _crun(cwd, home, path, sleep, timeout="5", clock=lambda: t[0])
+    assert rc == obs.EXIT_TIMEOUT and out.splitlines() == ["history", "after"]
+
+
+def test_claude_follow_argument_and_identity_validation(fx):
+    cwd, home, _path = _cfollow_setup(fx)
+    base = ("--claude-home", str(home), "--cwd", str(cwd), "--follow-log")
+
+    def go(*extra):
+        return run_cli(fx, "tail", "claude", *base, *extra).returncode
+
+    assert go("--latest", "--timeout", "1") == obs.EXIT_USAGE  # explicit session only
+    assert go("--timeout", "1") == obs.EXIT_USAGE  # no selector
+    assert go("--session", CSID[:8], "--timeout", "1") == obs.EXIT_USAGE  # prefix
+    assert (
+        go("--session", "ABCDEF01-2222-3333-4444-555555555555", "--timeout", "1") == obs.EXIT_USAGE
+    )
+    assert go("--session", CSID, "--pid", "1", "--timeout", "1") == obs.EXIT_USAGE
+    assert go("--session", CSID, "--no-follow") == obs.EXIT_USAGE
+    assert go("--session", CSID, "--timeout", "0") == obs.EXIT_USAGE
+    assert go("--session", CSID, "--timeout", "99999") == obs.EXIT_USAGE
+    assert go("--session", CSID, "--timeout", "-1") == obs.EXIT_USAGE
+    assert go("--session", CSID, "--lines", "0", "--timeout", "1") == obs.EXIT_USAGE
+    # exact cwd: a different directory has no project dir -> unresolved, not following
+    other = fx.tmp / "other"
+    other.mkdir()
+    r = run_cli(
+        fx,
+        "tail",
+        "claude",
+        "--claude-home",
+        str(home),
+        "--cwd",
+        str(other),
+        "--follow-log",
+        "--session",
+        CSID,
+        "--timeout",
+        "1",
+    )
+    assert r.returncode == obs.EXIT_UNRESOLVED and "history" not in r.stdout
+    # unknown (valid-format) session -> unresolved
+    assert (
+        go("--session", "99999999-2222-3333-4444-555555555555", "--timeout", "1")
+        == obs.EXIT_UNRESOLVED
+    )
+
+
+def test_claude_follow_refuses_symlink_and_foreign_header(fx):
+    cwd, home, path = _cfollow_setup(fx)
+    real = path.with_name("real")
+    path.rename(real)
+    path.symlink_to(real)
+    r = run_cli(
+        fx, "tail", "claude", "--claude-home", str(home), "--cwd", str(cwd),
+        "--follow-log", "--session", CSID, "--timeout", "1",
+    )  # fmt: skip
+    assert r.returncode == obs.EXIT_UNRESOLVED and "history" not in r.stdout
+
+
+def test_claude_follow_end_to_end_cli_and_historical_unchanged(fx):
+    import select
+
+    cwd, home, path = _cfollow_setup(fx)
+    hist = _ctail(fx, home, cwd, "--session", CSID)
+    assert hist.returncode == 0 and hist.stdout.splitlines() == ["history"]
+    assert "historical" in hist.stderr
+    command = [
+        sys.executable, "-B", "-m", "devxkit.main", "agent", "tail", "claude",
+        "--claude-home", str(home), "--cwd", str(cwd),
+        "--session", CSID, "--follow-log", "--timeout", "3",
+    ]  # fmt: skip
+    with subprocess.Popen(
+        command,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        try:
+            assert proc.stdout is not None
+            assert select.select([proc.stdout], [], [], 15)[0], "history not emitted"
+            assert proc.stdout.readline().rstrip() == "history"
+            with path.open("ab") as fh:
+                fh.write(_cline(_crec(cwd, "appended")))
+            out, err = proc.communicate(timeout=15)
+            assert proc.returncode == obs.EXIT_TIMEOUT and out.splitlines() == ["appended"]
+            assert "pid" not in err.lower().replace("process identity", "")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+
 OSID = "ses_abcdefghij1234567890"
 
 

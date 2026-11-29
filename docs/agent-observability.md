@@ -119,10 +119,11 @@ unproven binding, `4` follow timeout, `130` interrupted. Never reads stdin,
 needs no TTY, sends no signals, spawns no processes. Diagnostics go to stderr
 prefixed `[agent-tail]`; stdout is assistant text only.
 
-## `devxkit agent tail claude` (historical sessions only)
+## `devxkit agent tail claude` (historical; explicit-session log follow)
 
 ```text
 devxkit agent tail claude (--latest | --session UUID) [--lines N] [--cwd DIR] [--claude-home DIR]
+devxkit agent tail claude --session FULL_UUID --cwd WORKTREE --follow-log --timeout SECONDS
 ```
 
 Source: `$CLAUDE_CONFIG_DIR` (default `~/.claude`)`/projects/<cwd with every
@@ -135,10 +136,49 @@ metadata never are. Fail closed unless: the project directory equals the
 **exact** realpath of `--cwd` (no repo/subdir fuzzy match), the file is a
 regular non-symlink file owned by the current user, and the first record
 carrying `cwd`+`sessionId` matches the exact cwd and the filename UUID.
-`--session` needs the full UUID (no prefix); `--latest` fails on identical
-mtimes. `--pid`, `--follow-log` and the default (live) selection are refused:
-no exact liveness evidence exists. Same bounds as Codex (≤ 300 files, 256 KiB
-lines, last 8 MiB, `--lines` 1..1000).
+`--session` needs the full lowercase UUID (no prefix); `--latest` fails on identical
+mtimes. `--pid` and the default (live) selection are refused: no exact
+liveness evidence exists. Same bounds as Codex (≤ 300 files, 256 KiB lines,
+last 8 MiB, `--lines` 1..1000).
+
+### `--follow-log` (explicit session only)
+
+Follows that exact file by append, **without claiming any PID or process
+identity**. Accepted only with `--session FULL_UUID` (never `--latest`, `--pid`
+or `--no-follow`; exit 2). Everything above still applies: exact `--cwd`
+project directory, regular non-symlink current-user file, verified first
+native record, and every appended record must itself carry the exact `cwd`,
+`sessionId`, `isSidechain: false` and `type: assistant` (same text-only
+allowlist and redaction).
+
+- History is printed first (`--lines`), then appends are polled every 0.5 s
+  from the end of the last *complete* line read; an unterminated trailing line
+  is buffered until its newline arrives (never parsed early).
+- `--timeout` is mandatory-bounded: default 120 s, max 3600 s (exit 2
+  otherwise). It is checked every poll, so continuous writes cannot extend it.
+  **Timeout (exit 4) is the normal end**: Claude logs have no native
+  task-completion event DevXKit trusts, so no end of transcript, silence,
+  `end_turn` or timeout is reported as completion or success.
+- If the path is replaced (inode/device change), removed or truncated, the
+  follow stops with exit 3 and does not re-bind.
+- A record over 256 KiB is skipped up to its newline; its remainder is never
+  interpreted.
+- Exit codes: `4` timeout, `3` unresolved/rotated/unsafe, `2` usage, `130`
+  interrupt, `0` only when the reader closed stdout (broken pipe) or no
+  follow was requested.
+
+**Director-launch integration contract** (for a later explicit hook, e.g.
+the Herdr observer in #10): the director already knows the full session UUID
+and worktree path at headless launch. It runs the command above as a
+separate, bounded, read-only observer; stdout is assistant-visible text only,
+stderr carries `[agent-tail]` diagnostics. Callers must not treat exit 4 or
+stream end as success/failure of the agent, and must obtain process liveness
+separately (`devxkit agent status`) if they need it.
+
+Native-format evidence: checked read-only against a local Claude Code session
+by key names/types only (no values): assistant records carry `type`,
+`isSidechain`, `cwd`, `sessionId`, `message` and are appended one content
+block per line. Tests use synthetic sessions only.
 
 ## `devxkit agent tail opencode` (historical sessions only)
 
@@ -202,8 +242,8 @@ exits `4`. **Silence, an idle gap, or a still-running OpenCode process never
 means the task completed**; OpenCode historical DB has no `task_complete`
 stop signal comparable to Codex follow-log.
 
-Supported agent kinds for `tail`: `codex` (live/historical), `claude` and
-`opencode` (historical). **Cursor is not supported and fails closed (exit 2)**:
+Supported agent kinds for `tail`: `codex` (live/historical), `claude`
+(historical plus explicit-session `--follow-log`) and `opencode` (historical). **Cursor is not supported and fails closed (exit 2)**:
 its transcripts (`role`/`message.content` keys) carry no exact cwd/session
 metadata in their rows, so no strong mapping to a project exists; no support is
 faked.
