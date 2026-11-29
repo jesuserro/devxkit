@@ -108,6 +108,12 @@ Three separate claims, never merged:
 | **Task PASS** | exit evidence + Git state + native tests + (when applicable) exact-SHA CI |
 
 Use Herdr natively with bounded observers (`references/herdr-observation.md`).
+Preflight **requires** resolving and recording the one canonical Herdr server
+session; bind every supported headless worker with `herdr cockpit observe`
+right after launch (exact session id and cwd) and verify the returned
+workspace/tab; a human `tail` command is only a reported fallback. At the final
+gate, after verified task closure, prune your own idle observers with
+`herdr cockpit cleanup` (dry-run first); a timeout never proves success.
 No PKC, no DIL, no DevXKit-owned MCP, no callback markers. Observers never
 decide completion.
 

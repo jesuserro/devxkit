@@ -64,9 +64,9 @@ devxkit herdr cockpit observe --cwd /srv/worktrees/example-api
 The command discovers the current user's process through `/proc`, requires the
 exact `pid:starttime` identity, exact process/session cwd, and an open native
 rollout file with matching inode/device. Observers use Herdr's own hierarchy:
-one workspace per canonical local repository family, labelled
-`DXK repo <name> <identity>`, and one tab per task/provider session, labelled
-`DXK codex [#issue] <id8> <key6>`, with the exact worktree as the tab pane's
+one workspace per canonical local repository family, labelled with its
+configured alias or else `DXK repo <name> <identity>`, and one tab per
+task/provider session, labelled `codex [#issue] <key6>`, with the exact worktree as the tab pane's
 cwd. The family is the real path of the canonical Git common dir
 (`git rev-parse --path-format=absolute --git-common-dir`), so the main
 checkout, linked worktrees and detached worktrees share one space, while a
@@ -80,15 +80,75 @@ proves worker completion. To sync every verifiable Codex worktree in one
 explicit invocation, use `--all`. Pass `--issue N` to make the tab labels
 carry the issue number (labels only; identity never depends on them).
 
-For a named Herdr server, both sides name the same session:
+### One canonical Herdr server
+
+Every `panes`, `observe`, `reconcile` and `cleanup` call targets exactly one
+server. Resolution order (first match wins):
+
+1. `--session NAME` on the command line (`--session default` selects the
+   unnamed default server explicitly);
+2. `$DEVXKIT_HERDR_SESSION`;
+3. `[herdr] session` in the local preference file (below);
+4. the default socket, only when unambiguous.
+
+Without a selection DevXKit asks Herdr (`herdr session list --json`, read-only;
+the native top-level `{"sessions": [...]}` and a socket `result` envelope are
+both understood) which servers run. A running named server, an unreadable or
+unrecognized answer, or an unavailable configured server is a refusal (exit 3)
+that names the fix; DevXKit never silently falls back to the default socket and
+never starts a server. A running named server alone never selects itself.
 
 ```bash
-# Operator starts or attaches the isolated Herdr session first
-herdr --session engineering
-
-# Director, after launching the external worker, runs a bounded sync
-devxkit herdr cockpit observe --session engineering --cwd /srv/worktrees/example-api
+# Operator starts or attaches the chosen server first (placeholder name)
+herdr --session NAME
+devxkit herdr cockpit observe --session NAME --cwd /srv/worktrees/example-api
 ```
+
+### Local preferences (`herdr.toml`)
+
+One bounded, user-owned file holds the session and display aliases; it is not
+tracked and DevXKit ships no personal defaults. Location:
+`$DEVXKIT_HERDR_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}/devxkit/herdr.toml`
+(an explicitly requested file must exist; the absent default location is fine).
+It must be a regular file of at most 64 KiB with strict types:
+
+```toml
+schema_version = 1
+
+[herdr]
+session = "NAME"                 # optional; "default" is valid
+
+[[space]]
+path  = "~/src/example-api"      # absolute or ~; the canonical checkout
+label = "API"                    # <=24 chars of [A-Za-z0-9_.-]; unique
+```
+
+An alias binds to the exact canonical Git family (the `path` must be the
+family's canonical checkout — not a linked worktree, branch name or guessed
+remote). The family workspace is then labelled with exactly that alias, so the
+sidebar leads with it; the identity hash stays in native tokens. Without an
+alias the generic `DXK repo <name> <identity>` label remains.
+
+### Reconcile and cleanup
+
+`devxkit herdr cockpit reconcile` (dry-run; `--apply` to act) renames an
+existing family workspace to its alias. A candidate is found by native token or
+known label, must hold at least one pane that resolves to the configured
+family, may hold only deleted-cwd panes that carry an observer token, and is
+refused on any pane of another family, an ambiguous match or a label
+collision; each rename is re-verified immediately before it runs. Tabs, panes
+and processes are never touched; human and legacy `DXK observe …` workspaces
+are reported untouched.
+
+`devxkit herdr cockpit cleanup (--pane ID | --key FULL_KEY) --verified-complete
+[--apply]` closes exactly one finished observer tab. It requires the observer
+token and a token-verified family workspace, a tab holding only that pane, an
+idle shell, at least one other tab in the workspace, and the director's
+`--verified-complete` assertion (made only after verified task closure; a timeout
+or observer exit never counts). Dry-run is the default and `--apply` re-checks
+everything before the single close. Unknown, busy, unverified and legacy
+targets are refused. Logs, checkpoints and CI evidence are outside Herdr and
+untouched.
 
 `observe` never starts a Herdr server. Closing/detaching its ordinary observer
 pane stops only the bounded tail; it has no PTY, ownership, signal, input, or
@@ -119,8 +179,9 @@ unknown providers all fail closed (exit 3, nothing created). If the native file
 is not written yet, retry in a moment. Optional `--codex-home`, `--claude-home`
 and `--opencode-db` select non-default native stores.
 
-The resulting observer tab (in the same `DXK repo <project> <identity>` family
-space, labelled `DXK <agent> [<#issue>] <id8> <key6>`) runs
+The resulting observer tab (in the same family
+space, labelled `<agent> [<#issue>] <key6>`; historical `DXK <agent> …` tabs
+are still recognized) runs
 only the existing bounded, sanitized tail: Codex `--follow-log` (also for
 append-and-close writers; ends at a new `task_complete`, rotation or timeout),
 Claude explicit `--follow-log`, or OpenCode bounded `--watch`. It is log-only:

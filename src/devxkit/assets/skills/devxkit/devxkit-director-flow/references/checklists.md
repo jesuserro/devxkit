@@ -10,7 +10,8 @@
 ## Dispatch
 - [ ] Worktree is new/clean (or its starting diff recorded) and owned by one writer
 - [ ] Prompt names scope, forbidden actions, validation commands, evidence to return
-- [ ] One observer at most, bounded, labelled with the task
+- [ ] Canonical Herdr session resolved and recorded at preflight
+- [ ] One observer per task, bound right after launch (exact session id + cwd), returned workspace/tab verified; failure reported
 
 ## Handoff (relevo)
 - [ ] Previous writer verified stopped (process identity proven gone; unreadable = HOLD)

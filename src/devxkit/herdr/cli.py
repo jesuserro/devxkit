@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Annotated
 
 import typer
 
 from ..output import JSON_OUTPUT_OPTION
+from .cleanup import plan_observer_cleanup
+from .config import HerdrConfig, load_herdr_config
 from .distribution import (
     HerdrDistributionError,
     canonical_cockpit_source,
+    default_herdr_deps,
     inspect_cockpit,
     reconcile_cockpit,
     status_payload,
@@ -20,16 +24,48 @@ from .observe import (
     MAX_OBSERVE_TIMEOUT,
     ExplicitEvidenceError,
     discover_observations,
+    start_server_hint,
     sync_observers,
     verify_explicit_session,
 )
 from .panes import collect_panes
+from .reconcile import plan_reconcile
+from .session import (
+    AmbiguousSessionError,
+    SessionProbe,
+    SessionSelection,
+    require_unambiguous,
+    resolve_session,
+)
 
 app = typer.Typer(help="Manage DevXKit-owned Herdr integrations.", no_args_is_help=True)
 cockpit_app = typer.Typer(
     help="Inspect or link the jesuserro-cockpit plugin.", no_args_is_help=True
 )
 app.add_typer(cockpit_app, name="cockpit")
+
+SESSION_HELP = (
+    "Named Herdr server session. Precedence: this flag, $DEVXKIT_HERDR_SESSION, "
+    "[herdr] session in the local DevXKit preferences, else the default socket "
+    "(refused while named servers run or state is unknown; 'default' selects it explicitly)."
+)
+
+
+def _cockpit_selection(
+    explicit: str | None,
+) -> tuple[SessionSelection, SessionProbe | None, HerdrConfig]:
+    """Resolve the one server session every cockpit operation must target."""
+    config = load_herdr_config()
+    selection = resolve_session(explicit=explicit, env=os.environ, config=config)
+    selection, probe = require_unambiguous(selection, default_herdr_deps())
+    return selection, probe, config
+
+
+def _session_payload(selection: SessionSelection, probe: SessionProbe | None) -> dict[str, object]:
+    payload: dict[str, object] = dict(selection.as_payload())
+    if probe is not None:
+        payload["probe"] = probe.as_payload()
+    return payload
 
 
 @cockpit_app.command("status")
@@ -52,10 +88,7 @@ def status_command(json_output: JSON_OUTPUT_OPTION = False) -> None:
 
 @cockpit_app.command("panes")
 def panes_command(
-    session: Annotated[
-        str | None,
-        typer.Option("--session", help="Named Herdr session (default: the default socket)."),
-    ] = None,
+    session: Annotated[str | None, typer.Option("--session", help=SESSION_HELP)] = None,
     read: Annotated[
         int,
         typer.Option("--read", help="Also show the last N redacted output lines per pane."),
@@ -64,15 +97,25 @@ def panes_command(
 ) -> None:
     """List live panes with exact cwd/worktree identity (read-only; never starts Herdr)."""
     try:
-        snapshot = collect_panes(session=session, read_lines=read)
+        selection, probe, _config = _cockpit_selection(session)
+        snapshot = collect_panes(session=selection.name, read_lines=read)
+    except AmbiguousSessionError as exc:
+        typer.echo(f"AMBIGUOUS: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
     except HerdrDistributionError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from exc
+    snapshot["session"] = _session_payload(selection, probe)
     if json_output:
         typer.echo(json.dumps(snapshot, indent=2, ensure_ascii=False, sort_keys=True))
-    elif snapshot["server"] != "running":
+        if snapshot["server"] != "running":
+            raise typer.Exit(code=3)
+        return
+    if snapshot["server"] != "running":
         typer.echo("Herdr server: not running")
+        typer.echo(f"Next: {start_server_hint(selection)}")
     else:
+        typer.echo(f"Herdr server: running (session {selection.name or 'default'})")
         for pane in snapshot["panes"]:
             kind = "worktree" if pane["worktree"] else ("repo" if pane["repo_root"] else "no-repo")
             typer.echo(
@@ -89,10 +132,7 @@ def panes_command(
 
 @cockpit_app.command("observe")
 def observe_command(
-    session: Annotated[
-        str | None,
-        typer.Option("--session", help="Named Herdr server session (default: the default socket)."),
-    ] = None,
+    session: Annotated[str | None, typer.Option("--session", help=SESSION_HELP)] = None,
     cwd: Annotated[
         str | None,
         typer.Option(
@@ -150,10 +190,13 @@ def observe_command(
     Explicit mode verifies the director's exact provider session id and cwd against
     native evidence, then tails the log only: no PID or liveness is claimed.
     Observers use Herdr's native hierarchy: one workspace per canonical repository
-    family, one tab per task/provider session, exact worktree in the pane; exact
-    v1.1 single-session workspaces are reused unchanged when present.
+    family (compact configured display alias when available), one tab per
+    task/provider session, exact worktree in the pane; exact v1.1 single-session
+    workspaces are reused unchanged when present, and a family workspace is found
+    by identity token even after its label changes.
     Observer panes never own, signal or control the external agent.
     """
+    snapshot = None
     try:
         explicit = []
         observations = []
@@ -183,18 +226,24 @@ def observe_command(
                     "--codex-home/--claude-home/--opencode-db need --agent"
                 )
             observations, unresolved = discover_observations(cwd=cwd, all_projects=all_projects)
+        selection, _probe, config = _cockpit_selection(session)
         snapshot = sync_observers(
             observations,
             unresolved,
             explicit=explicit,
             explicit_homes={"codex": codex_home, "claude": claude_home, "opencode": opencode_db},
-            session=session,
+            session=selection.name,
             lines=lines,
             timeout=timeout,
             issue=issue,
+            aliases=config.aliases,
+            selection=selection,
         )
     except ExplicitEvidenceError as exc:
         typer.echo(f"UNRESOLVED: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except AmbiguousSessionError as exc:
+        typer.echo(f"AMBIGUOUS: {exc}", err=True)
         raise typer.Exit(code=3) from exc
     except HerdrDistributionError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
@@ -203,6 +252,9 @@ def observe_command(
         typer.echo(json.dumps(snapshot, indent=2, ensure_ascii=False, sort_keys=True))
     else:
         typer.echo(f"Herdr server: {snapshot['server']}")
+        if snapshot.get("session"):
+            named = snapshot["session"].get("name")
+            typer.echo(f"Session: {named or 'default'} (via {snapshot['session'].get('source')})")
         if snapshot.get("next_step"):
             typer.echo(f"Next: {snapshot['next_step']}")
         for observer in snapshot["observers"]:
@@ -229,6 +281,148 @@ def observe_command(
             )
         typer.echo(snapshot["completion_semantics"])
     if snapshot["server"] != "running" or (not snapshot["observers"] and unresolved):
+        raise typer.Exit(code=3)
+
+
+@cockpit_app.command("reconcile")
+def reconcile_command(
+    session: Annotated[str | None, typer.Option("--session", help=SESSION_HELP)] = None,
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Actually rename identity-verified family workspaces to their configured "
+            "display aliases (default: dry-run plan only).",
+        ),
+    ] = False,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Plan (dry-run) or apply compact display labels for family workspaces.
+
+    Only identity-verified DevXKit family workspaces are renamed, and only when
+    the target label is collision-free. Legacy observers, human workspaces and
+    anything unverified are reported untouched; no tab, pane, process or server
+    state is moved, closed or started.
+    """
+    try:
+        selection, _probe, config = _cockpit_selection(session)
+        payload = plan_reconcile(
+            session=selection.name, config=config, apply=apply, selection=selection
+        )
+    except AmbiguousSessionError as exc:
+        typer.echo(f"AMBIGUOUS: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except HerdrDistributionError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    payload["session"] = _session_payload(selection, _probe)
+    if json_output:
+        typer.echo(json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True))
+        if payload["server"] != "running" or payload["refused"] or payload.get("failed"):
+            raise typer.Exit(code=3)
+        return
+    if payload["server"] != "running":
+        typer.echo("Herdr server: not running")
+        typer.echo(f"Next: {start_server_hint(selection)}")
+        raise typer.Exit(code=3)
+    typer.echo(f"Reconciliation (apply={payload['apply']})")
+    for entry in payload["candidates"]:
+        typer.echo(
+            f"{entry['action']}: {entry['workspace_id']} "
+            f"'{entry['current_label']}' -> '{entry['desired_label']}'"
+        )
+    for entry in payload["refused"] + payload.get("failed", []):
+        typer.echo(f"refused: {entry.get('workspace_id')} — {entry['reason']}")
+    for entry in payload["unsupported_legacy"]:
+        typer.echo(f"unsupported (untouched): {entry['workspace_id']} — {entry['note']}")
+    untouched = payload["untouched"]
+    for entry in untouched["unbound_aliases"]:
+        typer.echo(f"unbound alias (untouched): {entry['alias']} — {entry['reason']}")
+    typer.echo(
+        f"Untouched: current={len(untouched['already_current'])} "
+        f"no-workspace={len(untouched['no_workspace_yet'])} "
+        f"other-family={len(untouched['other_family_workspaces'])}"
+    )
+    typer.echo(payload["note"])
+    if payload["refused"] or payload.get("failed"):
+        raise typer.Exit(code=3)
+
+
+@cockpit_app.command("cleanup")
+def cleanup_command(
+    session: Annotated[str | None, typer.Option("--session", help=SESSION_HELP)] = None,
+    pane: Annotated[
+        str | None,
+        typer.Option("--pane", help="Exact pane id of one DevXKit observer tab."),
+    ] = None,
+    key: Annotated[
+        str | None,
+        typer.Option("--key", help="Full 16-character observer key of one DevXKit observer."),
+    ] = None,
+    task_complete: Annotated[
+        bool,
+        typer.Option(
+            "--verified-complete",
+            help="Director asserts the task is verified complete (exit evidence, native "
+            "gate, exact-head CI when applicable). Required for --apply.",
+        ),
+    ] = False,
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Close the one verified owned idle observer tab after rechecking "
+            "(default: dry-run plan only).",
+        ),
+    ] = False,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Plan (dry-run) or close one completed, owned, idle observer tab.
+
+    Never touches real agents, human terminals, other tabs, whole workspaces or
+    the server. Requires the exact owned observer identity, a single idle shell,
+    and explicit director completion authorization. Unknown, busy, unverified,
+    legacy and foreign targets are refused and reported. Native logs,
+    checkpoints and CI evidence stay untouched.
+    """
+    try:
+        selection, probe, _config = _cockpit_selection(session)
+        payload = plan_observer_cleanup(
+            pane_id=pane,
+            observer_key=key,
+            apply=apply,
+            task_complete=task_complete,
+            session=selection.name,
+            selection=selection,
+        )
+    except AmbiguousSessionError as exc:
+        typer.echo(f"AMBIGUOUS: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except HerdrDistributionError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    payload["session"] = _session_payload(selection, probe)
+    if json_output:
+        typer.echo(json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True))
+    else:
+        if payload["server"] != "running":
+            typer.echo("Herdr server: not running")
+            typer.echo(f"Next: {start_server_hint(selection)}")
+            raise typer.Exit(code=3)
+        target = payload.get("target")
+        if target:
+            typer.echo(
+                f"Target: pane={target['pane_id']} tab={target['tab_id']} "
+                f"workspace={target['workspace_id']} key={target.get('observer_key')}"
+            )
+        for check in payload.get("checks", []):
+            typer.echo(f"check {check['result']}: {check['name']} — {check['detail']}")
+        typer.echo(f"Action: {payload['action']}")
+        if payload.get("reason"):
+            typer.echo(f"Reason: {payload['reason']}")
+        if payload.get("note"):
+            typer.echo(payload["note"])
+    if payload["action"] not in ("would_close", "closed"):
         raise typer.Exit(code=3)
 
 
