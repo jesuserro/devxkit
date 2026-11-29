@@ -9,6 +9,7 @@ from .agent.cli import app as agent_app
 from .catalog.cli import app as catalog_app
 from .ci.cli import app as ci_app
 from .context.cli import app as context_app
+from .dashboard.cli import app as dashboard_app
 from .db.cli import app as db_app
 from .delivery.cli import app as delivery_app
 from .dotfiles.cli import app as dotfiles_app
@@ -32,6 +33,7 @@ app.add_typer(agent_app, name="agent")
 app.add_typer(catalog_app, name="catalog")
 app.add_typer(ci_app, name="ci")
 app.add_typer(context_app, name="context")
+app.add_typer(dashboard_app, name="dashboard")
 app.add_typer(db_app, name="db")
 app.add_typer(delivery_app, name="delivery")
 app.add_typer(dotfiles_app, name="dotfiles")

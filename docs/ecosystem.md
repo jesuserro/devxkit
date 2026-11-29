@@ -4,7 +4,8 @@ One bounded, **read-only**, typed snapshot of the repositories you listed in
 the explicit inventory plus the host they run on. It reuses the typed payloads
 DevXKit already owns and adds no registry, scan, task database, daemon, MCP or
 second source of truth. It is the data contract a later renderer can consume;
-it does not render a dashboard itself.
+the operational HTML renderer that consumes it is
+[`devxkit dashboard build`](dashboard.md), which adds no data source of its own.
 
 ```bash
 devxkit ecosystem status [--inventory PATH] [--repo NAME]... [--network] [--quota]
@@ -60,7 +61,7 @@ source across repositories so a renderer can show completeness at a glance.
 |--------|-------|--------------|
 | `identity` | inventory name, `[project].name`, GitHub `owner/repo` slug (credentials stripped), declared branch/upstream | `.project.toml`, inventory |
 | `git` | exact HEAD, branch (or detached), dirty + changed-entry count, sync ahead/behind against the **local** remote-tracking ref | `git` (no fetch) |
-| `version` | declared version (`pyproject.toml` > `package.json` > plain `VERSION`), exact local tag `v<ver>`/`<ver>` (`at_head`/`elsewhere`/`absent`), installed version | manifests, `git tag`, `importlib.metadata` |
+| `version` | declared version (`pyproject.toml` > `package.json` > plain `VERSION`), exact local tag `v<ver>`/`<ver>` (`at_head`/`elsewhere`/`absent`), installed version, independently observed version-shaped tags at HEAD (`head_tags`), nearest reachable version tag (`nearest_reachable`, historical once HEAD moved past it), declared-vs-HEAD-tag comparison | manifests, `git tag`, `importlib.metadata` |
 | `project` | adoption doctor result and counts | `project summary` |
 | `delivery` | readiness, blockers, validation command count (static, `executed: false`), release plan only with `--network` | `delivery status` |
 | `local_ci` | latest local evidence **verified by the event source's strict verifier** (`events.sources.local_ci_outcome`): `current`, result, HEAD, per-step status/exit/duration; unverified runs only under `historical` | `ci` evidence + event verifier |
@@ -80,6 +81,18 @@ Facts are kept distinct on purpose:
   Python environment *running this devxkit*, labeled as such. It says nothing
   about another environment or a Nix profile. A local tag does not prove a
   remote one; the remote release state appears only under `--network`.
+- **Declared vs observed HEAD tags.** A consumer can declare `0.0.1` in
+  `package.json` while its checkout HEAD is tagged `v0.144.1`. The envelope
+  therefore carries *independently observed* version-shaped local tags at HEAD
+  (`head_tags`, from `git tag --points-at HEAD`, filtered to version shapes),
+  the nearest reachable version tag (`nearest_reachable`, with
+  `commits_behind_head`; historical once HEAD moved past it) and a
+  `declared_matches_head_tag` comparison, all separate from the declared
+  version and from each other. No fetch, no guessed remote latest and no
+  consumer mutation is involved. With `--network`, remote release
+  verification comes from the existing `delivery` source (`release_plan`),
+  which actually queries the release state; a local tag is never inferred as a
+  remote release.
 - **Sync without fetch.** `sync.basis` states that the comparison uses the
   last-fetched remote-tracking ref; a stale ref yields a stale answer, never a
   network call.
@@ -168,4 +181,5 @@ answers "which agent processes exist". A missing reservation is reported as
   `unknown` rather than a guessed version. Toolchain versions are the ones
   the existing `tools status` rows supply; the snapshot starts no new tool.
 - Event-ledger counts are historical observations ([events](events.md)).
-- No rendering, history or trend: a consumer reads the JSON.
+- No history or trend: a snapshot is one point in time. The dashboard
+  renders one snapshot; it does not compare, store or replay them.

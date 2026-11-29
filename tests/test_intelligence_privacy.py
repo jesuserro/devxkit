@@ -101,3 +101,46 @@ def test_agent_status_json_never_emits_env_or_argv_secrets(
     data = json.loads(result.stdout)
     assert "provenance" in data
     _assert_no_secrets(result.stdout)
+
+
+def test_dashboard_page_never_emits_env_or_file_secrets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inventory = tmp_path / "repos.toml"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write_project_toml(repo)
+    (repo / ".env").write_text(f"PASSWORD={SECRET_MARKERS[0]}\n", encoding="utf-8")
+    inventory.write_text(
+        'schema_version = 1\n\n[[repos]]\nname = "repo"\npath = "repo"\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "dash.html"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DATABASE_URL", SECRET_MARKERS[2])
+    monkeypatch.setenv("GH_TOKEN", SECRET_MARKERS[1])
+
+    result = runner.invoke(
+        app,
+        [
+            "dashboard",
+            "build",
+            "--inventory",
+            str(inventory),
+            "--output",
+            str(out),
+            "--evidence-dir",
+            str(tmp_path / "evidence"),
+            "--ledger-dir",
+            str(tmp_path / "ledger"),
+            "--route-state-dir",
+            str(tmp_path / "route"),
+        ],
+    )
+
+    assert result.exit_code in (0, 3)
+    page = out.read_text(encoding="utf-8")
+    _assert_no_secrets(page)
+    _assert_no_secrets(result.stdout + result.stderr)
+    assert str(tmp_path) not in page and str(repo.resolve()) not in page

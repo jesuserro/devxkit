@@ -170,7 +170,12 @@ def collect_git(entry: RepoEntry, scrub: Scrubber) -> dict[str, Any]:
 
 
 MAX_VERSION_FILE = 256
+MAX_HEAD_TAGS = 5
 _VERSION_FILE = re.compile(r"^v?(\d+(?:\.\d+){1,3}(?:[-+.][0-9A-Za-z.+-]{1,32})?)$")
+# A version-shaped tag name (what the release publisher would tag), not a
+# guessed latest: v1.2.3, 1.2.3, v1.2.3-rc1.
+_VERSION_TAG = re.compile(r"^v?\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]{1,32})?$")
+_TAG_MATCH_GLOBS = ("v[0-9]*", "[0-9]*")
 
 
 def _version_file(root: Path) -> tuple[str | None, str | None]:
@@ -249,6 +254,51 @@ def installed_version(name: str | None) -> dict[str, Any]:
     return out
 
 
+def _version_shaped(name: str) -> bool:
+    return bool(_VERSION_TAG.fullmatch(name))
+
+
+def observed_head_tags(root: Path, scrub: Scrubber) -> list[str]:
+    """Version-shaped local tags pointing exactly at HEAD; independent of manifests.
+
+    A consumer can declare ``0.0.1`` in ``package.json`` while HEAD is tagged
+    ``v0.144.1``; this observes the tag without preferring either fact.
+    """
+    code, out = _git(root, "tag", "--points-at", "HEAD")
+    if code != 0:
+        return []
+    names = [line.strip() for line in out.splitlines() if line.strip()]
+    return [scrub.text(name, 64) for name in names if _version_shaped(name)][:MAX_HEAD_TAGS]
+
+
+def nearest_version_tag(root: Path, scrub: Scrubber) -> dict[str, Any] | None:
+    """Nearest version-shaped tag reachable from HEAD; historical once HEAD moves.
+
+    Local history only: no fetch, no remote query, no guessed remote latest.
+    """
+    args = ["describe", "--tags", "--abbrev=0"]
+    for glob in _TAG_MATCH_GLOBS:
+        args += ["--match", glob]
+    code, name = _git(root, *args)
+    if code != 0 or not _version_shaped(name):
+        return None
+    _c, count = _git(root, "rev-list", "--count", f"refs/tags/{name}..HEAD")
+    behind = int(count) if count.isdigit() else None
+    return {
+        "name": scrub.text(name, 64),
+        "commits_behind_head": behind,
+        "basis": "nearest reachable local version tag; historical once HEAD moved past it",
+    }
+
+
+def _declared_matches_head(declared: str | None, head_tags: list[str]) -> bool | None:
+    """Compare the declared manifest version with observed HEAD tags, no guessing."""
+    if not declared or not head_tags:
+        return None
+    bare = [name[1:] if name.startswith("v") else name for name in head_tags]
+    return declared in bare
+
+
 def collect_version(
     entry: RepoEntry,
     scrub: Scrubber,
@@ -258,6 +308,14 @@ def collect_version(
     def run() -> dict[str, Any]:
         root = entry.path
         version, package, manifest = _declared_version(root)
+        # Independently observed local tags: kept apart from the declared
+        # version and from the declared-version tag lookup below.
+        head_tags = observed_head_tags(root, scrub)
+        nearest = nearest_version_tag(root, scrub)
+        observed: dict[str, Any] = {
+            "head_tags": head_tags,
+            "nearest_reachable": nearest,
+        }
         if version is None:
             return source(
                 "unknown",
@@ -265,6 +323,8 @@ def collect_version(
                     "declared": None,
                     "installed": installed(None),
                     "tag": {"state": "unknown"},
+                    "declared_matches_head_tag": None,
+                    **observed,
                 },
                 detail=scrub.text(
                     _version_file(root)[1]
@@ -298,6 +358,8 @@ def collect_version(
                 },
                 "tag": tag,
                 "installed": inst,
+                "declared_matches_head_tag": _declared_matches_head(version, head_tags),
+                **observed,
             },
         )
 

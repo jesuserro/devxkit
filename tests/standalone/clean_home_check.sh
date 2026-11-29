@@ -255,6 +255,37 @@ expect '"status": "skipped"'
 	{ fail=$((fail + 1)); echo "FAIL    ecosystem status created state"; }
 check "ecosystem status refuses a missing inventory" 2 bash -c 'cd "$0" && devxkit ecosystem status --inventory "$1"' "$W/delivery-consumer" "$W/absent-repos.toml"
 
+# --- operational dashboard (snapshot renderer; owner-only; fail-closed) ------
+check "dashboard build writes a partial owner-only page" 3 bash -c 'cd "$0" && devxkit dashboard build --inventory "$1" --output "$2" --evidence-dir "$3" --ledger-dir "$4" --route-state-dir "$5"' "$W/delivery-consumer" "$W/eco-repos.toml" "$W/dash.html" "$W/eco-ci" "$W/eco-ledger" "$W/eco-route"
+expect "Dashboard written"
+if [[ -f "$W/dash.html" && "$(stat -c %a "$W/dash.html" 2>/dev/null)" == "600" ]]; then
+	pass=$((pass + 1)); echo "PASS    dashboard html is owner-only (0600)"
+else
+	fail=$((fail + 1)); echo "FAIL    dashboard html mode: $(stat -c %a "$W/dash.html" 2>/dev/null)"
+fi
+if grep -qi "static point-in-time snapshot" "$W/dash.html"; then
+	pass=$((pass + 1)); echo "PASS    dashboard states it is a static snapshot"
+else
+	fail=$((fail + 1)); echo "FAIL    dashboard static-snapshot claim missing"
+fi
+if grep -Eq 'https?://|src="|href=' "$W/dash.html"; then
+	fail=$((fail + 1)); echo "FAIL    dashboard references an external resource"
+else
+	pass=$((pass + 1)); echo "PASS    dashboard has no external references"
+fi
+printf 'do not touch\n' >"$W/victim.html"
+ln -s "$W/victim.html" "$W/dash-link.html"
+check "dashboard refuses a symlink output" 2 bash -c 'cd "$0" && devxkit dashboard build --inventory "$1" --output "$2" --evidence-dir "$3" --ledger-dir "$4" --route-state-dir "$5"' "$W/delivery-consumer" "$W/eco-repos.toml" "$W/dash-link.html" "$W/eco-ci" "$W/eco-ledger" "$W/eco-route"
+expect "symlink"
+if [[ "$(cat "$W/victim.html" 2>/dev/null)" == "do not touch" ]]; then
+	pass=$((pass + 1)); echo "PASS    symlink victim untouched"
+else
+	fail=$((fail + 1)); echo "FAIL    symlink victim was modified"
+fi
+check "dashboard refuses a missing inventory and writes nothing" 2 bash -c 'cd "$0" && devxkit dashboard build --inventory "$1" --output "$2"' "$W/delivery-consumer" "$W/absent-repos.toml" "$W/dash-none.html"
+[[ ! -e "$W/dash-none.html" ]] && { pass=$((pass + 1)); echo "PASS    no page written for a missing inventory"; } ||
+	{ fail=$((fail + 1)); echo "FAIL    page written without an inventory"; }
+
 # --- simulated GitNexus (native status + analyze writing repoPath) ----------
 cat >"$W/bin/gitnexus" <<'GNX'
 #!/usr/bin/env bash

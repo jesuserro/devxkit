@@ -55,6 +55,32 @@ devxkit release create --version 0.3.0 --yes
 gh release view v0.3.0
 ```
 
+## Locked runtime installation (informational)
+
+This section documents how a human consumer can install a released version
+pinned to the repository lockfile. It is guidance only: it adds no agent
+authorization, and agents must not install or reconfigure global runtime as
+part of the release flow. `plan` and `create` remain the only release
+commands and their boundaries are unchanged.
+
+From the released source checkout (the exact tag), export the locked runtime
+constraints and install the tool against them:
+
+```bash
+# From the released tag checkout; read-only, no dev groups, no project wheel:
+uv export --locked --no-dev --no-emit-project --no-hashes -o constraints.txt
+uv tool install --constraints constraints.txt .
+```
+
+- `--locked` guarantees the export matches `uv.lock` exactly (it fails rather
+  than resolving anew).
+- `--no-dev --no-emit-project` yields runtime-only dependencies; the package is built from the verified released source checkout.
+- `--constraints` pins every transitive dependency to the tested versions
+  without adding them as requirements.
+- Verification stays human-owned: `devxkit --version`, a read-only
+  `devxkit project doctor`, and the consumer's own validation. Uninstall or
+  upgrade decisions belong to the consumer, not to the release publisher.
+
 ## Stop conditions
 
 - Stop on any blocker or tag conflict.
