@@ -361,7 +361,7 @@ def sync_observers(
     explicit_homes: dict[str, str | None] | None = None,
     session: str | None = None,
     lines: int = 80,
-    timeout: int = 600,
+    timeout: int = MAX_OBSERVE_TIMEOUT,
     deps: HerdrDeps | None = None,
     command_prefix: tuple[str, ...] | None = None,
     issue: str | None = None,

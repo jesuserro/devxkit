@@ -18,7 +18,7 @@ from devxkit.agent.config import AgentConfig, AgentConfigError, load_agent_confi
 from devxkit.agent.github import GitHubCliError, git_root
 from devxkit.agent.validation_targets import assess_validation_commands
 from devxkit.manifest_version import ManifestStatus, ManifestVersion, discover_manifest_version
-from devxkit.release.core import ReleaseError, ReleaseState, build_release_plan
+from devxkit.release.core import ReleaseError, ReleaseState, build_release_plan, parse_version
 
 DELIVERY_STATUS_SCHEMA_VERSION = 1
 DELIVERY_STATUS_GENERATOR = "devxkit delivery status"
@@ -141,8 +141,12 @@ def _build_release_readiness(
     notes_path: str | None = None
     notes_present = False
     if version is not None:
-        notes_path = f"releases/v{version}.md"
-        notes_present = (root / notes_path).is_file()
+        try:
+            notes_path = parse_version(version).notes_path.as_posix()
+        except ReleaseError:
+            pass  # An observational version need not be a publishable stable version.
+        else:
+            notes_present = (root / notes_path).is_file()
     branch_ok = branch == "main"
     origin_main = _origin_main(root)
     head = _git_head(root)
@@ -153,7 +157,9 @@ def _build_release_readiness(
         blockers.append("no declared release version")
     elif declared.status == "unknown":
         blockers.append(f"declared release version is unknown: {declared.detail}")
-    if version is not None and not notes_present:
+    if version is not None and notes_path is None:
+        blockers.append("declared version is outside the stable release contract")
+    elif notes_path is not None and not notes_present:
         blockers.append(f"release notes missing: {notes_path}")
     if not branch_ok:
         blockers.append(f"current branch must be main (found {branch})")
@@ -192,6 +198,15 @@ def _build_ci_section(
             "queried": True,
             "status": "unknown",
             "detail": declared.detail or "declared version is unavailable",
+            "can_create": False,
+        }
+    try:
+        parse_version(declared.version)
+    except ReleaseError:
+        return {
+            "queried": True,
+            "status": "unknown",
+            "detail": "declared version is outside the stable release contract",
             "can_create": False,
         }
     try:

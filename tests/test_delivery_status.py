@@ -271,3 +271,21 @@ def test_delivery_status_reports_already_published_separately_from_creation(
     assert report.ci["already_published"] is True
     assert report.ci["can_create"] is False
     assert report.readiness == "ready"
+
+
+@pytest.mark.parametrize("version", ["1.2.3-beta.1", "../../outside", ""])
+def test_non_stable_declared_version_does_not_create_notes_path_or_remote_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    root = _setup_repo(tmp_path)
+    (root / "pyproject.toml").write_text(
+        f'[project]\nname = "fixture"\nversion = "{version}"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "devxkit.delivery.status.build_release_plan",
+        lambda *_a, **_k: pytest.fail("unstable version must not invoke release plan"),
+    )
+    report = build_delivery_status_report(root, query_ci=True)
+    assert report.release.notes_path is None
+    assert report.ci is not None and report.ci["status"] == "unknown"
+    assert report.ci["can_create"] is False

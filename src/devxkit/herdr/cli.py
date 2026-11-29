@@ -17,6 +17,7 @@ from .distribution import (
 )
 from .layout import ISSUE_RE
 from .observe import (
+    MAX_OBSERVE_TIMEOUT,
     ExplicitEvidenceError,
     discover_observations,
     sync_observers,
@@ -132,8 +133,8 @@ def observe_command(
     ] = 80,
     timeout: Annotated[
         int,
-        typer.Option("--timeout", help="Bounded observer lifetime in seconds (max 3600)."),
-    ] = 600,
+        typer.Option("--timeout", help="Bounded observer lifetime in seconds (default/max 3600)."),
+    ] = MAX_OBSERVE_TIMEOUT,
     issue: Annotated[
         str | None,
         typer.Option(
