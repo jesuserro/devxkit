@@ -137,7 +137,7 @@ def verify_schema_or_refuse(path: Path) -> None:
     """Read the meta schema version before any ledger connection is trusted."""
     try:
         probe = sqlite3.connect(
-            f"file:{path}?mode=ro", timeout=30.0, isolation_level=None, uri=True
+            f"{path.absolute().as_uri()}?mode=ro", timeout=30.0, isolation_level=None, uri=True
         )
         tables = {
             str(row[0])
@@ -195,6 +195,7 @@ class Ledger:
         with private_umask():
             _private_mkdir(resolved_base)
             _private_mkdir(resolved_base / ci_runner.repo_key(root))
+            _audit_private_files(path.parent)
             created = not path.exists()
             if created:
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -234,7 +235,7 @@ class Ledger:
         verify_schema_or_refuse(path)
         try:
             conn = sqlite3.connect(
-                f"file:{path}?mode=ro", timeout=30.0, isolation_level=None, uri=True
+                f"{path.absolute().as_uri()}?mode=ro", timeout=30.0, isolation_level=None, uri=True
             )
             conn.execute("PRAGMA query_only=ON")
         except sqlite3.Error as error:

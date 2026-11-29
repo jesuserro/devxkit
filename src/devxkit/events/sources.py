@@ -366,25 +366,13 @@ def local_ci_outcome(root: Path, evidence_base: Path | None) -> SourceOutcome:
     if not isinstance(steps, list) or not steps:
         result.malformed += 1
         return refuse("malformed_evidence", "no steps recorded")
-    if ci_result == "pass":
-        # A claimed PASS must be internally consistent: every step passed.
-        for step in steps:
-            if (
-                not isinstance(step, dict)
-                or step.get("status") != "pass"
-                or step.get("exit_code") != 0
-            ):
-                result.malformed += 1
-                return refuse(
-                    "malformed_evidence",
-                    f"run {run_id} claims pass but a step is not pass/exit 0",
-                )
-
     # The evidence is internally exact; now verify it against the live worktree.
     mismatches: list[str] = []
     if ws.head != head:
         mismatches.append(f"evidence_head_mismatch: evidence {head} current HEAD {ws.head}")
-    if ws.tree != final_tree:
+    if payload.get("worktree") != str(ws.root):
+        mismatches.append("evidence_worktree_mismatch: evidence belongs to another checkout")
+    if ws.tree != final_tree or ws.tree != payload.get("tree"):
         mismatches.append(f"evidence_tree_mismatch: evidence {final_tree} current tree {ws.tree}")
     if ws.config_sha256 != payload.get("config_sha256"):
         mismatches.append("evidence_config_mismatch: validation contract changed since the run")
@@ -399,6 +387,30 @@ def local_ci_outcome(root: Path, evidence_base: Path | None) -> SourceOutcome:
             )
         result.detail = _cap(f"run {run_id} does not describe the current worktree")
         return result
+
+    if ci_result == "pass":
+        # Match the entire committed validation contract, not just a
+        # nonempty subset of successful step records.
+        if len(steps) != len(ws.steps):
+            result.malformed += 1
+            return refuse(
+                "malformed_evidence", "PASS does not cover the complete validation contract"
+            )
+        for recorded, planned in zip(steps, ws.steps, strict=True):
+            if (
+                not isinstance(recorded, dict)
+                or recorded.get("index") != planned.index
+                or recorded.get("command") != planned.command
+                or recorded.get("mode") != planned.mode
+                or recorded.get("status") != "pass"
+                or type(recorded.get("exit_code")) is not int
+                or recorded["exit_code"] != 0
+            ):
+                result.malformed += 1
+                return refuse(
+                    "malformed_evidence",
+                    f"run {run_id} claims PASS without exact step evidence",
+                )
 
     result.events.append(
         Event(

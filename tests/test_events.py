@@ -1128,3 +1128,41 @@ def test_catalog_declares_event_command_effects() -> None:
     assert effects["devxkit event poll"] == ("WRITES", "NETWORK")
     assert effects["devxkit event run-once"] == ("WRITES", "NETWORK")
     assert effects["devxkit event status"] == ("READ_ONLY",)
+
+
+def test_pass_must_cover_every_committed_step(tmp_path: Path) -> None:
+    root, _head, report, base = run_gate(tmp_path, ["true", "true"])
+    steps = _latest_evidence(report)["steps"]
+    _rewrite_evidence(report, steps=steps[:1])
+    outcome = event_sources.local_ci_outcome(root, base)
+    assert not outcome.events and outcome.problems[0]["code"] == "malformed_evidence"
+
+
+def test_pass_must_match_step_command_and_index(tmp_path: Path) -> None:
+    root, _head, report, base = run_gate(tmp_path, ["true"])
+    steps = _latest_evidence(report)["steps"]
+    steps[0]["command"] = "false"
+    _rewrite_evidence(report, steps=steps)
+    outcome = event_sources.local_ci_outcome(root, base)
+    assert not outcome.events and outcome.problems[0]["code"] == "malformed_evidence"
+
+
+def test_evidence_from_another_checkout_is_not_a_current_pass(tmp_path: Path) -> None:
+    root, _head, report, base = run_gate(tmp_path, ["true"])
+    _rewrite_evidence(report, worktree=str(tmp_path / "other"))
+    outcome = event_sources.local_ci_outcome(root, base)
+    assert not outcome.events
+    assert "evidence_worktree_mismatch" in {p["code"] for p in outcome.problems}
+
+
+def test_unsafe_adjacent_file_refused_before_writable_open(tmp_path: Path) -> None:
+    root, _head = make_repo(tmp_path, ["true"])
+    base = tmp_path / "ledger"
+    ledger = Ledger.open(base, root, now=NOW)
+    ledger.close()
+    unsafe = ledger_path(base, root).with_name("ledger.db-journal")
+    unsafe.write_text("not a journal", encoding="utf-8")
+    unsafe.chmod(0o644)
+    with pytest.raises(LedgerError):
+        Ledger.open(base, root, now=NOW)
+    assert unsafe.read_text(encoding="utf-8") == "not a journal"
