@@ -19,10 +19,12 @@ does not own Herdr, start a server, or run agents. See `docs/herdr-cockpit.md`.
   you do not own; preserve human panes.
 - Not used: PKC, DIL, callback markers, a DevXKit MCP server.
 
-## Target layout (convention; grouping not implemented in v1.1.1)
+## Native layout (v1.2+)
 - One native Herdr workspace per canonical repository.
-- Inside it, one tab per task/session with a short label (`<task>: <agent>`).
+- Inside it, one tab per observed session: `DXK <agent> [#issue] <id8> <key6>`.
+  Pass `--issue` for context; it never changes the session identity.
 - Human panes are preserved. Existing `DXK observe …` workspaces are not
   migrated without proof (exact ownership + label match) that it is safe.
-- Moving observers into per-repo workspaces is a separate follow-up issue; this
-  skill only fixes the convention so Directors label consistently.
+- Existing tabs without verified observer ownership (including after a Herdr
+  restart) are left untouched and not duplicated. Close a known stale observer
+  yourself before explicitly requesting a fresh one; never close human panes.

@@ -143,7 +143,8 @@ def test_sync_commands_are_log_only_quoted_and_per_provider(fx: Fx) -> None:
         o["external_identity"] is None and o["mode"] == "log-only" for o in result["observers"]
     )
     runs = [call[-1] for call in fake.calls if "run" in call]
-    codex, claude, opencode = (shlex.split(r) for r in runs)
+    by_agent = {shlex.split(r)[3]: shlex.split(r) for r in runs}
+    codex, claude, opencode = (by_agent[name] for name in ("codex", "claude", "opencode"))
     assert "--exact-cwd" in codex and "--follow-log" in codex and "--pid" not in codex
     assert codex[codex.index("--cwd") + 1] == str(space)  # quoting survives shlex round-trip
     assert "--follow-log" in claude and "--session" in claude and CSID in claude
@@ -152,8 +153,11 @@ def test_sync_commands_are_log_only_quoted_and_per_provider(fx: Fx) -> None:
         assert argv[argv.index("--timeout") + 1] == "33"
         assert argv[argv.index("--lines") + 1] == "7"
         assert "--latest" not in argv and "--pid" not in argv
-    labels = [w["label"] for w in fake.workspaces]
-    assert labels[0].startswith("DXK observe log ") and "codex 0199aaaa" in labels[0]
+    # One native family space per directory, one labelled tab per session.
+    assert len(fake.workspaces) == 3 and len(fake.tabs) == 3
+    assert all(w["label"].startswith("DXK dir ") for w in fake.workspaces)
+    assert sorted(t["label"].split()[1] for t in fake.tabs) == ["claude", "codex", "opencode"]
+    assert all(t["label"].startswith("DXK ") for t in fake.tabs)
     assert "pid" not in json.dumps(result["observers"]).lower()
     assert ".jsonl" not in json.dumps(result).lower()
 
@@ -168,11 +172,12 @@ def test_repeat_sync_is_idempotent_and_busy_pane_is_not_overwritten(fx: Fx) -> N
     assert first["observers"][0]["action"] == "created"
     assert second["observers"][0]["action"] == "reused"
     assert "not verified" in second["observers"][0]["note"]
-    assert len(fake.workspaces) == 1
+    assert len(fake.workspaces) == 1 and len(fake.tabs) == 1
     assert len([c for c in fake.calls if "run" in c]) == 1
     fake.active.clear()  # observer finished: next explicit sync reuses the workspace
     third = _sync(fx, fake, [item])
     assert third["observers"][0]["action"] == "synced" and len(fake.workspaces) == 1
+    assert len(fake.tabs) == 1
 
 
 def test_stable_key_and_two_sessions_do_not_collide(fx: Fx) -> None:
@@ -231,6 +236,11 @@ def test_cli_validates_pairing_and_refuses_before_any_herdr_call(fx: Fx) -> None
     assert r.exit_code == 3 and "Cursor is unsupported" in r.output
     r = runner.invoke(app, [*base, "--codex-home", str(fx.home)])
     assert r.exit_code == 1 and "need --agent" in r.output
+    r = runner.invoke(
+        app,
+        [*base, "--agent", "codex", "--agent-session", SID_A, "--cwd", str(a), "--issue", "26-x"],
+    )
+    assert r.exit_code == 1 and "plain issue number" in r.output
 
 
 def test_redaction_end_to_end_for_explicit_tail(fx: Fx) -> None:

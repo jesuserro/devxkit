@@ -42,55 +42,154 @@ def _observation(
 
 
 class FakeHerdr:
+    """In-memory Herdr 0.9.5 socket: workspaces, tabs, panes, tokens, no I/O.
+
+    Only `herdr` commands are faked; repository-family resolution runs the
+    real `git` binary through its own default runner.
+    """
+
     def __init__(self, *, running: bool = True) -> None:
         self.running = running
         self.calls: list[list[str]] = []
         self.workspaces: list[dict] = []
+        self.tabs: list[dict] = []
+        self.panes: list[dict] = []
         self.active: set[str] = set()
+        self.fail: dict[tuple[str, str], str] = {}
+
+    def deps(self) -> HerdrDeps:
+        return HerdrDeps(
+            which=lambda name: "/usr/bin/herdr" if name == "herdr" else None, run=self.run
+        )
+
+    def _fail(self, group: str, sub: str, error_json: str) -> None:
+        self.fail[(group, sub)] = error_json
+
+    @staticmethod
+    def _flag(argv: list[str], name: str) -> str:
+        return argv[argv.index(name) + 1]
+
+    def _route(self, argv: list[str]) -> tuple[str, str, int]:
+        for i in range(1, len(argv) - 1):
+            if argv[i] in ("workspace", "tab", "pane") and argv[i + 1] in (
+                "list",
+                "create",
+                "rename",
+                "report-metadata",
+                "process-info",
+                "run",
+            ):
+                return argv[i], argv[i + 1], i
+        raise AssertionError(argv)
+
+    def _ok(self, argv: list[str], body: dict) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"result": body}), stderr="")
+
+    def _err(self, argv: list[str], error: dict) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr=json.dumps(error))
+
+    def _workspace(self, workspace_id: str) -> dict:
+        return next(item for item in self.workspaces if item["workspace_id"] == workspace_id)
 
     def run(self, argv, **_kwargs):
         argv = list(argv)
         self.calls.append(argv)
         if not self.running:
-            error = json.dumps({"error": {"code": "server_not_running"}})
-            return subprocess.CompletedProcess(argv, 1, stdout="", stderr=error)
-        if argv[-2:] == ["workspace", "list"]:
-            body = {"result": {"workspaces": self.workspaces}}
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(body), stderr="")
-        if "create" in argv:
-            wid = f"w{len(self.workspaces) + 1}"
-            label = argv[argv.index("--label") + 1]
-            cwd = argv[argv.index("--cwd") + 1]
-            self.workspaces.append({"workspace_id": wid, "label": label, "cwd": cwd})
-            body = {"result": {"workspace": {"workspace_id": wid}}}
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(body), stderr="")
-        if argv[-4:-2] == ["pane", "list"]:
-            wid = argv[-1]
-            workspace = next(item for item in self.workspaces if item["workspace_id"] == wid)
-            body = {"result": {"panes": [{"pane_id": f"{wid}:p1", "cwd": workspace["cwd"]}]}}
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(body), stderr="")
-        if "process-info" in argv:
-            pane = argv[-1]
-            shell_pid = 500
-            pid = 900 if pane in self.active else shell_pid
-            body = {
-                "result": {
-                    "process_info": {
-                        "shell_pid": shell_pid,
-                        "foreground_processes": [
-                            {"pid": pid, "argv": ["must", "not", "be", "used"]}
-                        ],
-                    }
-                }
-            }
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(body), stderr="")
-        if "run" in argv:
-            self.active.add(argv[-2])
-            return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
-        raise AssertionError(argv)
+            return self._err(argv, {"error": {"code": "server_not_running"}})
+        group, sub, i = self._route(argv)
+        if (group, sub) in self.fail:
+            return self._err(argv, {"error": {"code": self.fail[(group, sub)]}})
+        handler = getattr(self, f"_{group}_{sub.replace('-', '_')}")
+        return handler(argv, i)
 
-    def deps(self) -> HerdrDeps:
-        return HerdrDeps(which=lambda _name: "/usr/bin/herdr", run=self.run)
+    def _workspace_list(self, argv: list[str], _i: int) -> subprocess.CompletedProcess:
+        return self._ok(
+            argv, {"workspaces": [dict(w) for w in self.workspaces], "type": "workspace_list"}
+        )
+
+    def _workspace_create(self, argv: list[str], _i: int) -> subprocess.CompletedProcess:
+        n = len(self.workspaces) + 1
+        wid = f"w{n}"
+        cwd = self._flag(argv, "--cwd")
+        tab_id, pane_id = f"{wid}:t1", f"{wid}:p1"
+        self.workspaces.append(
+            {"workspace_id": wid, "label": self._flag(argv, "--label"), "cwd": cwd}
+        )
+        self.tabs.append({"tab_id": tab_id, "workspace_id": wid, "label": str(n)})
+        self.panes.append({"pane_id": pane_id, "workspace_id": wid, "tab_id": tab_id, "cwd": cwd})
+        return self._ok(
+            argv,
+            {
+                "type": "workspace_created",
+                "workspace": {"workspace_id": wid},
+                "tab": {"tab_id": tab_id},
+                "root_pane": {"pane_id": pane_id, "cwd": cwd},
+            },
+        )
+
+    def _workspace_report_metadata(self, argv: list[str], i: int) -> subprocess.CompletedProcess:
+        workspace = self._workspace(argv[i + 2])
+        name, value = self._flag(argv, "--token").split("=", 1)
+        workspace.setdefault("tokens", {})[name] = value
+        return self._ok(argv, {"type": "ok"})
+
+    def _tab_list(self, argv: list[str], _i: int) -> subprocess.CompletedProcess:
+        wid = argv[-1]
+        tabs = [dict(t) for t in self.tabs if t["workspace_id"] == wid]
+        return self._ok(argv, {"tabs": tabs, "type": "tab_list"})
+
+    def _tab_create(self, argv: list[str], _i: int) -> subprocess.CompletedProcess:
+        wid = self._flag(argv, "--workspace")
+        n = len([t for t in self.tabs if t["workspace_id"] == wid]) + 1
+        tab_id, pane_id = f"{wid}:t{n}", f"{wid}:p{n}"
+        cwd = self._flag(argv, "--cwd")
+        self.tabs.append(
+            {"tab_id": tab_id, "workspace_id": wid, "label": self._flag(argv, "--label")}
+        )
+        self.panes.append({"pane_id": pane_id, "workspace_id": wid, "tab_id": tab_id, "cwd": cwd})
+        return self._ok(
+            argv,
+            {
+                "type": "tab_created",
+                "tab": {"tab_id": tab_id},
+                "root_pane": {"pane_id": pane_id, "cwd": cwd},
+            },
+        )
+
+    def _tab_rename(self, argv: list[str], i: int) -> subprocess.CompletedProcess:
+        tab = next(t for t in self.tabs if t["tab_id"] == argv[i + 2])
+        tab["label"] = argv[i + 3]
+        return self._ok(argv, {"type": "tab_info", "tab": dict(tab)})
+
+    def _pane_list(self, argv: list[str], _i: int) -> subprocess.CompletedProcess:
+        wid = argv[-1]
+        panes = [dict(p) for p in self.panes if p["workspace_id"] == wid]
+        return self._ok(argv, {"panes": panes, "type": "pane_list"})
+
+    def _pane_report_metadata(self, argv: list[str], i: int) -> subprocess.CompletedProcess:
+        pane = next(p for p in self.panes if p["pane_id"] == argv[i + 2])
+        name, value = self._flag(argv, "--token").split("=", 1)
+        pane.setdefault("tokens", {})[name] = value
+        return self._ok(argv, {"type": "ok"})
+
+    def _pane_process_info(self, argv: list[str], _i: int) -> subprocess.CompletedProcess:
+        pane = self._flag(argv, "--pane")
+        shell_pid = 500
+        pid = 900 if pane in self.active else shell_pid
+        return self._ok(
+            argv,
+            {
+                "type": "pane_process_info",
+                "process_info": {
+                    "shell_pid": shell_pid,
+                    "foreground_processes": [{"pid": pid, "argv": ["must", "not", "be", "used"]}],
+                },
+            },
+        )
+
+    def _pane_run(self, argv: list[str], i: int) -> subprocess.CompletedProcess:
+        self.active.add(argv[i + 2])
+        return self._ok(argv, {"type": "ok"})
 
 
 def test_two_projects_create_bounded_safely_quoted_observers(tmp_path: Path) -> None:
@@ -108,6 +207,8 @@ def test_two_projects_create_bounded_safely_quoted_observers(tmp_path: Path) -> 
         command_prefix=("/opt/dev x/bin/python", "-m", "devxkit.main"),
     )
     assert [item["action"] for item in result["observers"]] == ["created", "created"]
+    assert all(item["layout"] == "family-tab" for item in result["observers"])
+    assert len(fake.workspaces) == 2 and len(fake.tabs) == 2
     runs = [call for call in fake.calls if "run" in call]
     assert len(runs) == 2
     assert "'/opt/dev x/bin/python'" in runs[0][-1]
@@ -125,7 +226,7 @@ def test_second_sync_reuses_active_observer_without_duplicate(tmp_path: Path) ->
     second = sync_observers([observation], [], deps=fake.deps(), command_prefix=("devxkit",))
     assert first["observers"][0]["action"] == "created"
     assert second["observers"][0]["action"] == "reused"
-    assert len(fake.workspaces) == 1
+    assert len(fake.workspaces) == 1 and len(fake.tabs) == 1
     assert len([call for call in fake.calls if "run" in call]) == 1
 
 
@@ -136,7 +237,7 @@ def test_finished_observer_syncs_again_in_same_workspace(tmp_path: Path) -> None
     fake.active.clear()
     result = sync_observers([observation], [], deps=fake.deps(), command_prefix=("devxkit",))
     assert result["observers"][0]["action"] == "synced"
-    assert len(fake.workspaces) == 1
+    assert len(fake.workspaces) == 1 and len(fake.tabs) == 1
     assert len([call for call in fake.calls if "run" in call]) == 2
 
 
@@ -215,6 +316,24 @@ def test_discovery_requires_exact_open_inode_and_cwd(tmp_path: Path) -> None:
 
 
 def test_observer_has_no_worker_control_primitives() -> None:
-    source = Path("src/devxkit/herdr/observe.py").read_text(encoding="utf-8")
-    for forbidden in ("os.kill", "subprocess", '"pane", "close"', '"agent", "start"', "send-"):
-        assert forbidden not in source
+    sources = {
+        name: Path(f"src/devxkit/herdr/{name}.py").read_text(encoding="utf-8")
+        for name in ("observe", "layout")
+    }
+    for forbidden in (
+        "os.kill",
+        "subprocess",
+        '"pane", "close"',
+        '"workspace", "close"',
+        '"tab", "close"',
+        '"agent", "start"',
+        '"pane", "split"',
+        '"pane", "move"',
+        '"pane", "swap"',
+        '"workspace", "rename"',
+        '"tab", "focus"',
+        '"workspace", "focus"',
+        "send-",
+    ):
+        for name, source in sources.items():
+            assert forbidden not in source, (name, forbidden)

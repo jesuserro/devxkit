@@ -136,6 +136,45 @@ workspace, and a wrong cwd failed closed (exit 3). Codex and OpenCode paths are 
 by synthetic fixtures only; no extra model was run. The director performs the live
 default-Herdr gate.
 
+## Issue #26: native repository-family layout
+
+The installed Herdr 0.9.5 (protocol 22) was inspected through its own CLI and
+bundled API schema on an isolated server (temp `HOME`, `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `XDG_STATE_HOME` and a unique explicit `HERDR_SOCKET_PATH`;
+`plugin list` proven empty before any write; no `HERDR_HOME`). Native facts
+that shaped the adapter:
+
+- `workspace create --cwd --label --no-focus` returns `.result.workspace`,
+  `.result.tab` (auto tab, labelled by number) and `.result.root_pane`; the
+  root pane cwd is the exact `--cwd`. `--no-focus` is honoured: a second
+  workspace stays unfocused while the first keeps focus.
+- `tab create --workspace --cwd --label --no-focus` returns `.result.tab` and
+  `.result.root_pane`; `tab list --workspace` gives `tab_id`/`label`;
+  `tab rename` retitles a tab.
+- Herdr **allows duplicate workspace labels and duplicate tab labels**, so the
+  adapter must detect and refuse them; a busy `pane run` is silently queued,
+  so availability is always checked first.
+- `workspace|pane report-metadata --source <id> --token k=v` exposes native
+  display tokens in `workspace list`/`pane list`. Tokens do **not** survive a
+  server restart, while workspaces, tabs and pane cwds do; closed ids are not
+  reused. Reuse after a restart therefore degrades to the exact pane cwds
+  resolved through the canonical common dir for the space only. An existing
+  tab without its observer token is left untouched, without duplication.
+- `herdr status server` exits 0 even when no server runs, so liveness checks
+  must match its text, not its exit code.
+
+Isolated live proof (`tests/standalone/herdr_layout_check.sh`, real Git
+fixtures): the main checkout, a linked worktree and a detached worktree of one
+repository shared one `DXK repo example-api <identity>` space with one tab per
+session and the exact worktree as each pane cwd; a second local repository
+with the same basename stayed a separate space; a busy tab was reused untouched
+and unclaimed; a fake secret stayed redacted in pane output; closing one tab
+ended only that observer; after a server restart the same spaces were retained
+without duplicates or unverified pane takeover. Unit fixtures cover duplicate/conflicting labels, foreign
+claims, legacy v1.1 reuse first, unsupported tab APIs, standalone directories
+and identical session-prefix labels kept distinct by their deterministic key.
+
+
 ## WSK handoff (not edited here)
 
 None required for these slices. Optionally, after a DevXKit release is pinned, WSK
