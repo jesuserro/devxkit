@@ -435,26 +435,23 @@ def sync_observers(
 
 def _dedupe_targets(targets: list[_Target]) -> tuple[list[_Target], list[dict[str, Any]]]:
     """One target per deterministic session key; collisions are refused."""
-    by_key: dict[str, _Target] = {}
+    groups: dict[str, list[_Target]] = {}
     conflicts: list[dict[str, Any]] = []
-    for target in sorted(targets, key=lambda item: (item.cwd, item.agent, item.key)):
-        seen = by_key.get(target.key)
-        if seen is None:
-            by_key[target.key] = target
-            continue
-        if (seen.agent, seen.cwd, seen.session_ref, seen.mode) == (
-            target.agent,
-            target.cwd,
-            target.session_ref,
-            target.mode,
-        ):
-            continue  # exact duplicate of the same observation
-        conflicts.append(
-            _observer_result(
-                target, "unresolved", None, "conflicting targets share one session key", None
+    for target in targets:
+        groups.setdefault(target.key, []).append(target)
+    kept: list[_Target] = []
+    for group in groups.values():
+        first = group[0]
+        if all(item == first for item in group):
+            kept.append(first)
+        else:
+            conflicts.extend(
+                _observer_result(
+                    item, "unresolved", None, "conflicting targets share one session key", None
+                )
+                for item in group
             )
-        )
-    return sorted(by_key.values(), key=lambda item: (item.cwd, item.key)), conflicts
+    return sorted(kept, key=lambda item: (item.cwd, item.key)), conflicts
 
 
 def _legacy_observer(
@@ -606,8 +603,9 @@ def _claim_family_workspace(
         workspace_id = _string(workspace.get("workspace_id"))
         if workspace_id is None:
             raise _AmbiguousFamilyError("family workspace id unavailable")
-        if family_from_workspace_token(workspace.get("tokens")) == family.identity:
-            return workspace_id, None
+        token = family_from_workspace_token(workspace.get("tokens"))
+        if token is not None:
+            return (workspace_id, None) if token == family.identity else None
         if _workspace_panes_match_family(prefix, workspace_id, family, deps):
             return workspace_id, None
         return None
@@ -676,9 +674,26 @@ def _resolve_tab(
         return True, tab_id, pane_id, None
 
     tabs = _tab_list(prefix, workspace_id, deps)
-    matches = [item for item in tabs if item.get("label") == tab_name]
+    panes = _pane_list(prefix, workspace_id, deps)
+    # Issue is display metadata, not session identity. A prior label with
+    # another issue (or no issue) must not create another observer.
+    canonical_label = tab_label(target.agent, target.session_ref, target.key, None)
+    owned_tabs = {
+        pane.get("tab_id")
+        for pane in panes
+        if isinstance(pane.get("tokens"), dict) and pane["tokens"].get(PANE_TOKEN) == target.key
+    }
+    matches = [
+        item
+        for item in tabs
+        if item.get("tab_id") in owned_tabs
+        or (
+            isinstance(item.get("label"), str)
+            and re.sub(r"^(DXK [^ ]+) #[0-9]{1,8} ", r"\1 ", item["label"]) == canonical_label
+        )
+    ]
     if len(matches) > 1:
-        return False, None, None, "several tabs already carry the observer label; refusing"
+        return False, None, None, "several tabs already carry the observer label or token; refusing"
     if matches:
         tab_id = _string(matches[0].get("tab_id"))
         if tab_id is None:
@@ -690,6 +705,13 @@ def _resolve_tab(
                 None,
                 None,
                 "observer tab is not single-pane at the exact worktree; left untouched",
+            )
+        if tab_id not in owned_tabs:
+            return (
+                False,
+                None,
+                None,
+                "matching tab has no verified observer token; left untouched (no duplication)",
             )
         return False, tab_id, pane_id, None
 

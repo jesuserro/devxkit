@@ -383,7 +383,7 @@ def test_conflicting_targets_sharing_one_session_key_are_refused() -> None:
     first = _target("/srv/a", "k" * 16, mode="process")
     second = _target("/srv/a", "k" * 16, mode="log-only")
     kept, conflicts = _dedupe_targets([first, second])
-    assert len(kept) == 1 and len(conflicts) == 1
+    assert len(kept) == 0 and len(conflicts) == 2
     assert conflicts[0]["action"] == "unresolved"
     assert conflicts[0]["note"] == "conflicting targets share one session key"
     exact, _ = _dedupe_targets([first, first])
@@ -397,3 +397,28 @@ def test_tab_labels_with_identical_session_prefixes_stay_distinct() -> None:
     assert one != two  # the deterministic session key disambiguates the label
     assert one.split()[-1] != two.split()[-1]
     assert tab_label("codex", same_prefix, "a" * 16, None) != one  # issue part is explicit
+
+
+def test_issue_label_change_does_not_duplicate_observer(tmp_path: Path) -> None:
+    _main, linked, _detached = _repo_with_worktrees(tmp_path)
+    fake = FakeHerdr()
+    observation = _obs(linked, pid=101, sid=SID_A, key="a" * 16)
+    _sync(fake, [observation], issue="26")
+    result = _sync(fake, [observation], issue="27")
+    assert result["observers"][0]["action"] == "reused"
+    assert len(fake.tabs) == 1
+
+
+def test_matching_tab_without_ownership_is_never_run(tmp_path: Path) -> None:
+    _main, linked, _detached = _repo_with_worktrees(tmp_path)
+    fake = FakeHerdr()
+    observation = _obs(linked, pid=101, sid=SID_A, key="a" * 16)
+    _sync(fake, [observation], issue="26")
+    fake.panes[0].pop("tokens")
+    fake.active.clear()
+    fake.calls.clear()
+    result = _sync(fake, [observation], issue="27")
+    assert result["observers"][0]["action"] == "unresolved"
+    assert "no verified observer token" in result["observers"][0]["note"]
+    assert len(fake.tabs) == 1
+    assert not any("run" in c for c in fake.calls)

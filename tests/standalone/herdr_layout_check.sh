@@ -212,7 +212,13 @@ ws = json.load(open(sys.argv[1]))["result"]["workspaces"]
 assert len(ws) == 2, ws
 assert all(w["label"].startswith("DXK ") for w in ws)
 EOF
-observe "$ISO/fixtures/example-api-wt26" "$SID_A"
+observe "$ISO/fixtures/example-api-wt26" "$SID_A" || true
+grep -q "no verified observer token" "$ISO/observe-$SID_A.out" || fail "tokenless pane must remain untouched"
+env "${ENVV[@]}" herdr tab list --workspace "$FAMWID" > "$ISO/tabs-after-restart.json"
+python3 - "$ISO/tabs-after-restart.json" <<'EOF' || fail "restart duplicated an observer tab"
+import json, sys
+assert len(json.load(open(sys.argv[1]))["result"]["tabs"]) == 1
+EOF
 env "${ENVV[@]}" herdr workspace list > "$ISO/workspaces4.json"
 python3 - "$ISO/workspaces4.json" <<'EOF' || fail "reuse after restart duplicated a space"
 import json, sys

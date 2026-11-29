@@ -158,7 +158,8 @@ that shaped the adapter:
   display tokens in `workspace list`/`pane list`. Tokens do **not** survive a
   server restart, while workspaces, tabs and pane cwds do; closed ids are not
   reused. Reuse after a restart therefore degrades to the exact pane cwds
-  resolved through the canonical common dir — the same evidence v1.1 trusted.
+  resolved through the canonical common dir for the space only. An existing
+  tab without its observer token is left untouched, without duplication.
 - `herdr status server` exits 0 even when no server runs, so liveness checks
   must match its text, not its exit code.
 
@@ -168,8 +169,8 @@ repository shared one `DXK repo example-api <identity>` space with one tab per
 session and the exact worktree as each pane cwd; a second local repository
 with the same basename stayed a separate space; a busy tab was reused untouched
 and unclaimed; a fake secret stayed redacted in pane output; closing one tab
-ended only that observer; after a server restart the same spaces were reused
-without duplicates. Unit fixtures cover duplicate/conflicting labels, foreign
+ended only that observer; after a server restart the same spaces were retained
+without duplicates or unverified pane takeover. Unit fixtures cover duplicate/conflicting labels, foreign
 claims, legacy v1.1 reuse first, unsupported tab APIs, standalone directories
 and identical session-prefix labels kept distinct by their deterministic key.
 

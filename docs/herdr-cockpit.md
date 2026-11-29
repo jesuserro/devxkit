@@ -133,7 +133,10 @@ Labels are never trusted alone. A family space is claimed only when Herdr's
 native workspace token matches the family identity, or — after a server
 restart, which drops those display tokens — when every pane cwd in the
 candidate resolves to the same canonical common dir. A labelled tab is claimed
-only when it holds exactly one pane at the exact worktree. Duplicate
+only when it holds exactly one pane at the exact worktree with the native
+observer token matching the full session key. If the token is lost on restart,
+a matching tab is left untouched and no duplicate is created. The optional
+issue label is display metadata, not session identity. Duplicate
 family-workspace labels, duplicate tab labels, foreign pane cwds and
 unsupported tab APIs are refused fail-closed; nothing is renamed, moved,
 migrated or closed, and human workspaces stay untouched. Exact v1.1
