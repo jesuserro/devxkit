@@ -729,7 +729,7 @@ def test_run_ssh_parsed_pass_is_pass_with_basis(
     payload = out_json(result)
     assert payload["outcome"] == "pass"
     assert payload["basis"] == "parsed_ci_result_json"
-    assert payload["transport"]["exit_code"] == 0
+    assert payload["transport_result"]["exit_code"] == 0
     assert payload["note"].startswith(
         "a transport exit (even 0) is never treated as validation PASS"
     )
@@ -1036,6 +1036,18 @@ def test_evidence_ssh_transport_error_is_hold(
     )
     assert result.exit_code == 3
     assert out_json(result)["outcome"] == "transport_error"
+
+
+def test_human_output_keeps_the_transport_label(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    setup_ssh(monkeypatch, tmp_path, HEAD=SHA_A, CI_STATUS_JSON=ci_status_json(True))
+    result = invoke(
+        "evidence", "--profile", "lab", "--profiles", str(profiles_toml(tmp_path, None))
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "devxkit workers evidence: lab [ssh] probe=reachable" in result.stdout
+    assert "[{'exit_code'" not in result.stdout  # transport evidence never replaces the label
 
 
 # --------------------------------------------------------------- contracts

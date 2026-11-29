@@ -249,7 +249,7 @@ def run(
         },
         "reasons": reasons,
         "head_after_run": head_after,
-        "transport": {
+        "transport_result": {
             "exit_code": result.exit_code,
             "duration_seconds": result.duration_seconds,
             "output_truncated": result.truncated,
@@ -315,7 +315,7 @@ def evidence(
         "verified_pass_at_current_head": verified_pass,
         "status_problem": parsed.get("problem"),
         "evidence": evidence_payload,
-        "transport": {
+        "transport_result": {
             "exit_code": result.exit_code,
             "duration_seconds": result.duration_seconds,
             "output_truncated": result.truncated,
