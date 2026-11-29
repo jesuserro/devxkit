@@ -347,6 +347,15 @@ def test_pid_without_fd_evidence_is_refused(fx):
     assert r.returncode == obs.EXIT_UNRESOLVED and "not a live Codex" in r.stderr
 
 
+def test_pid_start_ticks_refuses_recycled_identity(fx):
+    repo = fx.repo("recycled")
+    path = fx.session(SID_A, repo, [msg("private session text")])
+    fx.process(123, "/usr/bin/codex", repo, start=500, fds=[path])
+    r = tail(fx, "--pid", "123", "--start-ticks", "501", cwd=repo)
+    assert r.returncode == obs.EXIT_UNRESOLVED and r.stdout == ""
+    assert "123:501 is not a live Codex process" in r.stderr
+
+
 def test_pid_with_two_open_sessions_is_ambiguous(fx):
     a = fx.repo("a")
     s1 = fx.session(SID_A, a, [msg("one")])

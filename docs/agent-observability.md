@@ -60,7 +60,8 @@ output. Raced or unreadable entries are skipped, not guessed.
 
 ```text
 devxkit agent tail codex [--latest | --pid PID | --session ID] [--lines N]
-                 [--follow-log] [--no-follow] [--timeout SECONDS] [--cwd DIR] [--codex-home DIR]
+                 [--start-ticks TICKS] [--follow-log] [--no-follow]
+                 [--timeout SECONDS] [--cwd DIR] [--codex-home DIR]
 ```
 
 Source: native Codex JSONL under `$CODEX_HOME/sessions` (default `~/.codex`),
@@ -95,6 +96,9 @@ Selection:
   hold exactly one rollout file open. A PID that merely shares a cwd is
   refused ("cannot prove binding"). Writers that append and close the rollout file cannot satisfy this binding;
   use `--latest --follow-log` / `--session ID --follow-log` instead.
+- **`--start-ticks TICKS`** — only with `--pid`; additionally requires the exact
+  `/proc/PID/stat` starttime observed by the caller, so a recycled PID fails
+  closed. `devxkit herdr cockpit observe` always supplies this identity guard.
 
 Bounds: ≤ 300 rollout files scanned newest-first, no symlinked directories or
 files, real path must stay inside the sessions root, ≤ 256 KiB per JSON line

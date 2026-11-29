@@ -75,15 +75,38 @@ agents whose tail contract exists (Codex, Claude, OpenCode; never Cursor). `--re
 and secret redaction). It never starts a server (exit 3 when none), sends input, closes
 panes or mutates configuration.
 
-## Next slice proposal
+## Issue #10 follow-up: external observer
 
-1. Run `devxkit herdr cockpit link` on the operator's workstation (explicit action).
-2. Interactive proof with one real agent per kind inside Herdr, using the least costly
-   prompt, verifying `agent_session` population and `blocked` detection.
-3. Optional: `herdr agent explain`/hooks integration only if (2) shows gaps.
+Issue #10 adds the bounded command proposed by this discovery:
+
+```bash
+devxkit herdr cockpit observe --cwd /srv/worktrees/example-api
+```
+
+It discovers an externally launched Codex session only when `/proc` proves the
+exact PID plus start ticks and the process holds the exact native rollout
+inode/device open. The native session cwd must exactly equal the process cwd.
+It creates or reuses an ordinary `DXK observe …` Herdr workspace that owns only a
+bounded, sanitized `devxkit agent tail`; it never reports the pane as the external
+agent, sends input, closes the worker, or starts a server. Repeat the command for
+an explicit sync after timeout or observer closure. Claude/OpenCode live mappings,
+Cursor session mapping, and append/close Codex writers remain explicit unknowns.
+
+Isolated WSL proof used Herdr 0.9.5 with temporary HOME/XDG/socket state, two
+synthetic Git projects, two external process identities, and two distinct native
+rollout inodes. Both panes streamed appended assistant output, redacted a fake
+token, and displayed native `task_complete` as log evidence only. Killing and
+reattaching the TUI client retained output. Closing one observer removed only its
+workspace while both external processes remained present; the next sync recreated
+it, and another sync reused it without duplication. No model call or default
+Herdr configuration was used.
+
+The operator may still run `devxkit herdr cockpit link --dry-run` followed by
+`link` to reconcile the stale plugin record described above. Observation itself
+does not require a new plugin hook, daemon, launcher, or WorkstationKit change.
 
 ## WSK handoff (not edited here)
 
-None required for this slice. Optionally, after a DevXKit release is pinned, WSK
+None required for these slices. Optionally, after a DevXKit release is pinned, WSK
 materialization may call `devxkit herdr cockpit status --json` and act on
 `next_action`; it must not supply its own plugin path.
