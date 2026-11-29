@@ -288,3 +288,32 @@ def test_route_status_and_plan_json_contract(tmp_path: Path, monkeypatch) -> Non
     assert plan_data["generator"] == "devxkit route plan"
     assert plan_data["read_only"] is True
     assert plan_data["fallback"] is None
+
+
+def test_ecosystem_status_json_contract(tmp_path: Path) -> None:
+    from tests.test_ci_runner import make_repo
+
+    root, head = make_repo(tmp_path, ["true"])
+    inventory = tmp_path / "repos.toml"
+    inventory.write_text(f'schema_version = 1\n[[repos]]\nname = "one"\npath = "{root}"\n')
+    result = runner.invoke(
+        app,
+        [
+            "ecosystem",
+            "status",
+            "--inventory",
+            str(inventory),
+            "--evidence-dir",
+            str(tmp_path / "e"),
+            "--ledger-dir",
+            str(tmp_path / "l"),
+            "--route-state-dir",
+            str(tmp_path / "r"),
+            "--json",
+        ],
+    )
+    data = _assert_clean_json_stdout(result, exit_code=result.exit_code)
+    assert data["generator"] == "devxkit ecosystem status"
+    assert data["read_only"] is True
+    assert data["repos"][0]["sources"]["git"]["data"]["head"] == head
+    assert data["options"]["network"] is False

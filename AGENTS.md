@@ -24,6 +24,7 @@ lives in `pyproject.toml`.
 | GitHub task inventory/plan | `devxkit task list` / `devxkit task plan` |
 | Event ledger | `devxkit event poll` / `run-once` / `status` |
 | Route plan / ownership | `devxkit route plan` / `claim` / `handoff` / `status` |
+| Ecosystem snapshot | `devxkit ecosystem status --json` |
 | Skill catalog | `devxkit skills list` |
 | Director procedure | `devxkit skills show devxkit-director-flow` |
 | Human/AI HTML catalog | `devxkit catalog export PATH` |
@@ -92,6 +93,7 @@ Run these native commands for ordinary work. The prepared-slice interface
 - `docs/validation.md` — canonical local gate and clean-HOME wheel smoke.
 - `docs/task-engine.md` — read-only GitHub task inventory and dependency planning.
 - `docs/events.md` — bounded durable event ledger: sources, identity, handler, limits.
+- `docs/ecosystem.md` — read-only cross-project snapshot: sources, statuses, opt-ins, privacy.
 - `docs/routing.md` — evidence-driven route plan, explicit worktree claim/handoff, limits.
 - `docs/local-ci.md` — `devxkit ci` exact-revision local runner, evidence and limits.
 - `releases/README.md` — public release and private milestone distinction.
