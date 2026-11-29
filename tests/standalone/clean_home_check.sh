@@ -141,6 +141,14 @@ git -C "$W/delivery-consumer" update-ref refs/remotes/origin/main HEAD
 check "delivery status in standalone repo" 0 bash -c 'cd "$0" && devxkit delivery status --json' "$W/delivery-consumer"
 expect '"readiness": "unknown"'
 expect '"executed": false'
+ci_head="$(git -C "$W/delivery-consumer" rev-parse HEAD)"
+check "ci plan in standalone repo" 0 bash -c 'cd "$0" && devxkit ci plan --json' "$W/delivery-consumer"
+expect '"hosted_checks": "not_evaluated"'
+check "ci run refuses a wrong head" 2 bash -c 'cd "$0" && devxkit ci run --expected-head "$1" --evidence-dir "$2" --json' "$W/delivery-consumer" "$(printf '0%.0s' {1..40})" "$W/ci-evidence"
+check "ci run exact head" 0 bash -c 'cd "$0" && devxkit ci run --expected-head "$1" --evidence-dir "$2" --json' "$W/delivery-consumer" "$ci_head" "$W/ci-evidence"
+expect '"result": "pass"'
+check "ci status matches head" 0 bash -c 'cd "$0" && devxkit ci status --evidence-dir "$1" --json' "$W/delivery-consumer" "$W/ci-evidence"
+expect '"matches_current_head": true'
 
 # --- simulated GitNexus (native status + analyze writing repoPath) ----------
 cat >"$W/bin/gitnexus" <<'GNX'
