@@ -712,14 +712,27 @@ def resolve(args: argparse.Namespace, sessions: list[Session], procfs: ProcFS) -
         )
         return None
     if args.pid is not None:
-        procs = [p for p in discover(procfs) if p.pid == args.pid and p.agent == "codex"]
+        procs = [
+            p
+            for p in discover(procfs)
+            if p.pid == args.pid
+            and p.agent == "codex"
+            and (args.start_ticks is None or p.starttime == args.start_ticks)
+        ]
         if not procs:
+            identity = (
+                f"{args.pid}:{args.start_ticks}"
+                if args.start_ticks is not None
+                else f"pid {args.pid}"
+            )
             note(
-                f"pid {args.pid} is not a live Codex process of this user "
+                f"{identity} is not a live Codex process of this user "
                 "(it may have exited or been reused)"
             )
             return None
-        bound = [s for s in sessions if any(p.pid == args.pid for p in s.live)]
+        # Bind against the very process just verified (pid AND start ticks), never a bare PID.
+        target = procs[0].identity
+        bound = [s for s in sessions if any(p.identity == target for p in s.live)]
         if len(bound) == 1:
             return bound[0]
         if not bound:
@@ -826,12 +839,24 @@ def _claude_verified(fd: int, sid: str, cwd: str) -> bool:
 
 
 def cmd_tail_claude(args: argparse.Namespace) -> int:
-    if args.pid is not None or args.follow_log:
-        note("claude supports historical output only: --pid and --follow-log are refused")
+    if args.pid is not None:
+        note("claude supports historical output and explicit-session --follow-log only: no --pid")
         return EXIT_USAGE
     if bool(args.latest) == bool(args.session):
         note("claude requires exactly one of --latest or --session ID (exact UUID)")
         return EXIT_USAGE
+    if args.follow_log:
+        if not args.session:
+            note("claude --follow-log requires --session FULL_UUID (not --latest or default)")
+            return EXIT_USAGE
+        if args.no_follow:
+            note("--follow-log conflicts with --no-follow")
+            return EXIT_USAGE
+        if args.timeout is None:
+            args.timeout = FOLLOW_LOG_DEFAULT_TIMEOUT
+        if not 0 < args.timeout <= FOLLOW_LOG_MAX_TIMEOUT:
+            note(f"--timeout must be >0 and <= {FOLLOW_LOG_MAX_TIMEOUT:g} with --follow-log")
+            return EXIT_USAGE
     if args.session and not CLAUDE_UUID_RE.match(args.session):
         note("--session must be a full Claude session UUID")
         return EXIT_USAGE
@@ -901,18 +926,44 @@ def cmd_tail_claude(args: argparse.Namespace) -> int:
         size = st.st_size
         start = max(size - TAIL_WINDOW, 0)
         data = os.pread(fd, size - start, start)
+        last_nl = data.rfind(b"\n")
+        parts = data[: last_nl + 1].split(b"\n")[:-1] if last_nl >= 0 else []
+        # Follow resumes after the last complete line; a partial tail is re-read later.
+        offset = start + last_nl + 1 if last_nl >= 0 else start
+        if start > 0 and parts:
+            parts = parts[1:]
+        sid = name[:-6]
+        out: list[str] = []
+        for raw in parts:
+            out.extend(claude_assistant_lines(raw, sid, cwd))
+        label = (
+            "log-file follow only, no process identity claimed"
+            if args.follow_log
+            else "historical (claude)"
+        )
+        note(f"session {name[:8]} project={os.path.basename(cwd) or '?'} {label}")
+        if not _emit(out[-args.lines :]) or not args.follow_log:
+            return EXIT_OK
+        sel = Session(
+            path=os.path.join(root_real, name),
+            session_id=sid,
+            cwd=cwd,
+            mtime_ns=st.st_mtime_ns,
+            size=size,
+        )
+        return follow(
+            fd,
+            sel,
+            None,
+            st.st_ino,
+            offset,
+            ProcFS(),
+            args,
+            parse=lambda raw: (claude_assistant_lines(raw, sid, cwd), None),
+        )
     finally:
-        os.close(fd)
-    last_nl = data.rfind(b"\n")
-    parts = data[: last_nl + 1].split(b"\n")[:-1] if last_nl >= 0 else []
-    if start > 0 and parts:
-        parts = parts[1:]
-    out: list[str] = []
-    for raw in parts:
-        out.extend(claude_assistant_lines(raw, name[:-6], cwd))
-    note(f"session {name[:8]} project={os.path.basename(cwd) or '?'} historical (claude)")
-    _emit(out[-args.lines :])
-    return EXIT_OK
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 # --------------------------------------------------------------------------
@@ -1441,6 +1492,12 @@ def cmd_tail_opencode(args: argparse.Namespace) -> int:
 
 
 def cmd_tail(args: argparse.Namespace) -> int:
+    if args.start_ticks is not None and args.agent != "codex":
+        note(f"--start-ticks is only meaningful with codex --pid; {args.agent!r} refuses it")
+        return EXIT_USAGE
+    if getattr(args, "exact_cwd", False) and args.agent != "codex":
+        note("--exact-cwd applies to codex --session only (other agents always verify cwd)")
+        return EXIT_USAGE
     if args.agent == "claude":
         return cmd_tail_claude(args)
     if args.agent == "opencode":
@@ -1450,6 +1507,9 @@ def cmd_tail(args: argparse.Namespace) -> int:
             f"{args.agent!r} is not supported: only codex, claude and opencode (historical) "
             "have a verified native format; cursor fails closed"
         )
+        return EXIT_USAGE
+    if args.start_ticks is not None and (args.pid is None or args.start_ticks < 0):
+        note("--start-ticks requires --pid and a non-negative value")
         return EXIT_USAGE
     if (
         sum(x is not None and x is not False for x in (args.pid, args.session, args.latest or None))
@@ -1477,8 +1537,20 @@ def cmd_tail(args: argparse.Namespace) -> int:
     root_real = os.path.realpath(root)
     sessions = scan_sessions(root)
     attach_live(sessions, procfs, root_real)
+    if getattr(args, "exact_cwd", False) and not (
+        args.session and args.cwd and not args.pid and not args.latest
+    ):
+        note("--exact-cwd requires --session FULL_ID and an explicit --cwd")
+        return EXIT_USAGE
     sel = resolve(args, sessions, procfs)
     if sel is None:
+        return EXIT_UNRESOLVED
+    if getattr(args, "exact_cwd", False) and (
+        sel.session_id != args.session
+        or sel.cwd is None
+        or os.path.realpath(sel.cwd) != os.path.realpath(args.cwd)
+    ):
+        note("native session id/cwd do not match exactly (fail closed)")
         return EXIT_UNRESOLVED
     fd = safe_open(root_real, sel.path)
     if fd is None:
@@ -1526,11 +1598,14 @@ def follow(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     stop_on_complete: bool = False,
+    parse: Callable[[bytes], tuple[list[str], str | None]] = assistant_lines,
 ) -> int:
     """Follow the exact open file by append.
 
     ``live`` None = log-only mode (--follow-log): no process is claimed; ends on
     the first ``task_complete`` appended after ``offset``, timeout or rotation.
+    ``parse`` maps one complete raw line to (visible lines, event marker); Claude
+    passes a parser that never yields events, so only timeout/rotation end it.
     """
     deadline = None if args.timeout is None else clock() + args.timeout
     pending = b""
@@ -1568,7 +1643,7 @@ def follow(
                     pending, dropped, skipping = b"", True, True
                 completed = False
                 for raw in whole:
-                    lines, ev = assistant_lines(raw)
+                    lines, ev = parse(raw)
                     if not _emit(lines):
                         return EXIT_OK
                     if ev == "task_complete":
@@ -1641,6 +1716,12 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         help="live Codex PID, only if its session file is provably open",
     )
     tl.add_argument(
+        "--start-ticks",
+        type=int,
+        default=None,
+        help="with --pid: require this exact /proc starttime identity",
+    )
+    tl.add_argument(
         "--session",
         default=None,
         help="exact session id (or unique prefix of >=8 chars)",
@@ -1655,9 +1736,16 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         "--follow-log",
         action="store_true",
         help="with --latest/--session only: follow that exact file by append (no PID claimed); "
-        f"ends at a new task_complete or timeout (default {FOLLOW_LOG_DEFAULT_TIMEOUT:g}s)",
+        "codex ends at a new task_complete or timeout; claude needs --session FULL_UUID and "
+        f"ends only at timeout/rotation (default {FOLLOW_LOG_DEFAULT_TIMEOUT:g}s)",
     )
     tl.add_argument("--no-follow", action="store_true", help="print history and exit")
+    tl.add_argument(
+        "--exact-cwd",
+        action="store_true",
+        help="codex --session only: require the FULL session id and its native cwd to equal "
+        "--cwd exactly, else fail closed (used by the explicit Herdr observer)",
+    )
     tl.add_argument("--timeout", type=float, default=None, help="stop following after SECONDS")
     tl.add_argument("--cwd", default=None, help="project directory (default: current directory)")
     tl.add_argument(
