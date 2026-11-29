@@ -287,3 +287,35 @@ def test_catalog_lists_ci_commands_with_effects() -> None:
     assert entries["devxkit ci plan"].effects == ("READ_ONLY",)
     assert entries["devxkit ci status"].effects == ("READ_ONLY",)
     assert "EXECUTES" in entries["devxkit ci run"].effects
+
+
+def test_status_dirty_checkout_never_passes(tmp_path: Path, evidence: Path, monkeypatch) -> None:
+    root, head = make_repo(tmp_path, ["true"])
+    runner.run_ci(root, head, evidence_base=evidence)
+    (root / "tracked.txt").write_text("dirty", encoding="utf-8")
+    monkeypatch.chdir(root)
+    result = cli.invoke(app, ["ci", "status", "--evidence-dir", str(evidence), "--json"])
+    assert result.exit_code == 1
+    assert json.loads(result.output)["current_dirty"] is True
+
+
+def test_committed_symlink_contract_is_refused(tmp_path: Path, evidence: Path) -> None:
+    root, _ = make_repo(tmp_path, ["true"])
+    external = tmp_path / "external.toml"
+    external.write_text(_config(["true"]), encoding="utf-8")
+    config = root / ".project.toml"
+    config.unlink()
+    config.symlink_to(external)
+    _git(root, "add", ".project.toml")
+    _git(root, "commit", "-m", "symlink")
+    with pytest.raises(runner.CiRefusal, match="untrusted_config"):
+        runner.run_ci(root, _git(root, "rev-parse", "HEAD"), evidence_base=evidence)
+
+
+def test_hidden_contract_mutation_is_refused(tmp_path: Path, evidence: Path) -> None:
+    root, head = make_repo(tmp_path, ["true"])
+    _git(root, "update-index", "--assume-unchanged", ".project.toml")
+    (root / ".project.toml").write_text(_config(["false"]), encoding="utf-8")
+    assert _git(root, "status", "--porcelain") == ""
+    with pytest.raises(runner.CiRefusal, match="untrusted_config"):
+        runner.run_ci(root, head, evidence_base=evidence)

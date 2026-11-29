@@ -161,13 +161,17 @@ def _git_env() -> dict[str, str]:
 
 
 def _git(root: Path, *args: str) -> str:
-    completed = subprocess.run(
-        ["git", "--no-optional-locks", "-C", str(root), *args],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=_git_env(),
-    )
+    try:
+        completed = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(root), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise CiRefusal([f"git {args[0]} timed out"]) from error
     if completed.returncode != 0:
         raise CiRefusal([f"git {args[0]} failed"])
     return completed.stdout
@@ -205,25 +209,17 @@ def inspect_workspace(start: Path, expected_head: str | None = None) -> Workspac
     config_sha: str | None = None
     commands: tuple[str, ...] = ()
     config_path = root / ".project.toml"
-    if not config_path.is_file():
+    if config_path.is_symlink():
+        blockers.append("untrusted_config: .project.toml must not be a symlink")
+    elif not config_path.is_file():
         blockers.append("missing_config: .project.toml not found at the worktree root")
     else:
-        tracked = subprocess.run(
-            [
-                "git",
-                "--no-optional-locks",
-                "-C",
-                str(root),
-                "ls-files",
-                "--error-unmatch",
-                "--",
-                ".project.toml",
-            ],
-            check=False,
-            capture_output=True,
-            env=_git_env(),
-        )
-        if tracked.returncode != 0:
+        try:
+            committed_blob = _git(root, "rev-parse", f"{head}:.project.toml").strip()
+            actual_blob = _git(root, "hash-object", "--no-filters", "--", ".project.toml").strip()
+            if committed_blob != actual_blob:
+                blockers.append("untrusted_config: .project.toml differs from committed HEAD")
+        except CiRefusal:
             blockers.append("untrusted_config: .project.toml is not committed in this worktree")
         try:
             raw = config_path.read_bytes()
@@ -310,7 +306,8 @@ def _private_mkdir(path: Path) -> None:
 
 def prepare_evidence_dir(base: Path, root: Path, run_id: str) -> Path:
     base = base.expanduser().absolute()
-    if base == root or root in base.parents:
+    resolved_base = base.resolve()
+    if resolved_base == root or root in resolved_base.parents:
         raise CiRefusal(["evidence_dir_unsafe: evidence must live outside the worktree"])
     base.parent.mkdir(parents=True, exist_ok=True)
     chain = [base, base / repo_key(root)]
@@ -456,6 +453,16 @@ def run_ci(
         if stop_reason is not None:
             entry.reason = stop_reason
             continue
+        try:
+            drift = _drift(ws)
+        except CiRefusal:
+            drift = "unable to re-verify HEAD and tree"
+        if drift:
+            entry.status, entry.reason = "drift", drift
+            report.result = "drift"
+            stop_reason = f"not run: drift before step {step.index}"
+            atomic_write_json(result_path, report.as_json())
+            continue
         log_path = run_dir / f"step-{step.index:02d}.log"
         status, code, duration, reason = _run_step(step, ws.root, log_path, env, timeout_seconds)
         entry.exit_code, entry.duration_seconds, entry.reason = code, round(duration, 3), reason
@@ -497,6 +504,13 @@ def _drift(ws: Workspace) -> str | None:
     tree = _git(ws.root, "rev-parse", "HEAD^{tree}").strip()
     if head != ws.head or tree != ws.tree:
         return "HEAD or tree moved during the run"
+    config = ws.root / ".project.toml"
+    if (
+        config.is_symlink()
+        or not config.is_file()
+        or hashlib.sha256(config.read_bytes()).hexdigest() != ws.config_sha256
+    ):
+        return "validation contract changed during the run"
     if _git(ws.root, "status", "--porcelain=v1", "--untracked-files=all"):
         return "worktree changed during the run"
     return None

@@ -165,7 +165,16 @@ def status_command(
     else:
         typer.echo(render_report(payload), nl=False)
         typer.echo(f"matches current HEAD: {'yes' if current else 'NO'}")
-    ok = payload.get("state") == "complete" and payload.get("result") == "pass" and current
+    ok = (
+        payload.get("schema_version") == runner.CI_SCHEMA_VERSION
+        and payload.get("state") == "complete"
+        and payload.get("result") == "pass"
+        and payload.get("final_head") == ws.head
+        and payload.get("final_tree") == ws.tree
+        and payload.get("config_sha256") == ws.config_sha256
+        and current
+        and not ws.blockers
+    )
     if not ok:
         raise typer.Exit(code=1)
 
