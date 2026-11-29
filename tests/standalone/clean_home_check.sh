@@ -189,6 +189,18 @@ check "event replay is idempotent" 0 bash -c 'cd "$0" && devxkit event run-once 
 expect '"new": 0'
 expect '"processed": 0'
 
+# worker receipts stay self-reports: recorded, never verified completion
+receipt="$W/worker-receipt.json"
+printf '%s\n' '{"schema_version": 1, "worker": "codex", "repo": "o/r", "task": 7, "head": "'"$ci_head"'", "result": "pass", "completed_at": "2026-01-02T00:00:00Z", "run_id": "run-1"}' >"$receipt"
+chmod 600 "$receipt"
+check "event worker receipt records a self-report" 0 bash -c 'cd "$0" && devxkit event run-once --source worker-receipts --receipt "$1" --ledger-dir "$2" --json' "$W/delivery-consumer" "$receipt" "$W/event-ledger"
+expect '"worker_reported"'
+shared="$W/shared-receipt.json"
+cp "$receipt" "$shared"
+chmod 644 "$shared"
+check "event refuses a group-readable receipt" 1 bash -c 'cd "$0" && devxkit event poll --source worker-receipts --receipt "$1" --ledger-dir "$2" --json' "$W/delivery-consumer" "$shared" "$W/event-ledger"
+expect 'malformed_receipt'
+
 # --- simulated GitNexus (native status + analyze writing repoPath) ----------
 cat >"$W/bin/gitnexus" <<'GNX'
 #!/usr/bin/env bash

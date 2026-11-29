@@ -5,6 +5,10 @@ by the current user, and is never readable or writable by group/others. All
 recorded state changes happen inside explicit ``BEGIN IMMEDIATE`` transactions,
 so a crash at any point leaves the previous consistent state. Event identity is
 the deterministic ``event_id``; replaying the same observation dedupes.
+
+Ledger schema 2 keys checkpoints by ``(source, repo)`` so multi-repository
+polls never overwrite each other. There is no migration from the unreleased
+schema-1 candidate: an incompatible ledger is refused explicitly.
 """
 
 from __future__ import annotations
@@ -21,8 +25,9 @@ from typing import Any
 
 from devxkit.ci import runner as ci_runner
 
-from .models import EVENTS_SCHEMA_VERSION, EventRow, SourceOutcome
+from .models import EventRow, SourceOutcome
 
+LEDGER_SCHEMA_VERSION = 2
 _LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
     event_id TEXT PRIMARY KEY,
@@ -42,10 +47,12 @@ CREATE TABLE IF NOT EXISTS events (
     error TEXT
 );
 CREATE TABLE IF NOT EXISTS checkpoints (
-    source TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    repo TEXT NOT NULL,
     last_poll_at TEXT NOT NULL,
     outcome TEXT NOT NULL,
-    detail TEXT
+    detail TEXT,
+    PRIMARY KEY (source, repo)
 );
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -55,7 +62,7 @@ CREATE TABLE IF NOT EXISTS meta (
 
 
 class LedgerError(RuntimeError):
-    """The ledger is unsafe, unreadable or missing; nothing was written."""
+    """The ledger is unsafe, unreadable, missing or incompatible; nothing was written."""
 
     def __init__(self, reasons: list[str]) -> None:
         super().__init__("; ".join(reasons))
@@ -82,6 +89,11 @@ def ledger_path(base: Path, root: Path) -> Path:
     return base.expanduser().absolute() / ci_runner.repo_key(root) / "ledger.db"
 
 
+def checkpoint_key(outcome: SourceOutcome) -> tuple[str, str]:
+    """Stable checkpoint key per source scope; unscoped sources use ``-``."""
+    return (outcome.source, outcome.repo or "-")
+
+
 def _require_private_dir(path: Path) -> None:
     try:
         info = os.lstat(path)
@@ -101,18 +113,54 @@ def _private_mkdir(path: Path) -> None:
     _require_private_dir(path)
 
 
+def _require_private_file(path: Path, name: str) -> os.stat_result:
+    try:
+        info = os.lstat(path)
+    except OSError as error:
+        raise LedgerError([f"ledger_file_unsafe: cannot inspect {name}"]) from error
+    if not stat.S_ISREG(info.st_mode):
+        raise LedgerError([f"ledger_file_unsafe: {name} must be a regular file"])
+    if info.st_uid != os.getuid():
+        raise LedgerError([f"ledger_file_unsafe: {name} is not owned by the current user"])
+    if info.st_mode & 0o077:
+        raise LedgerError([f"ledger_file_unsafe: {name} is accessible to group/others"])
+    return info
+
+
 def _audit_private_files(directory: Path) -> None:
     """Refuse any ledger-adjacent file that is foreign, special or accessible."""
     for entry in sorted(directory.iterdir()):
-        info = entry.lstat()
-        if not stat.S_ISREG(info.st_mode):
-            raise LedgerError([f"ledger_file_unsafe: {entry.name} is not a regular file"])
-        if info.st_uid != os.getuid():
-            raise LedgerError(
-                [f"ledger_file_unsafe: {entry.name} is not owned by the current user"]
-            )
-        if info.st_mode & 0o077:
-            raise LedgerError([f"ledger_file_unsafe: {entry.name} is accessible to group/others"])
+        _require_private_file(entry, entry.name)
+
+
+def verify_schema_or_refuse(path: Path) -> None:
+    """Read the meta schema version before any ledger connection is trusted."""
+    try:
+        probe = sqlite3.connect(
+            f"file:{path}?mode=ro", timeout=30.0, isolation_level=None, uri=True
+        )
+        tables = {
+            str(row[0])
+            for row in probe.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        version: str | None = None
+        if "meta" in tables:
+            row = probe.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+            version = str(row[0]) if row else None
+        probe.close()
+    except sqlite3.Error as error:
+        raise LedgerError([f"ledger_error: {error}"]) from None
+    if not {"events", "checkpoints", "meta"} <= tables:
+        raise LedgerError(["ledger_error: unrecognized ledger schema"])
+    if version != str(LEDGER_SCHEMA_VERSION):
+        raise LedgerError(
+            [
+                "ledger_incompatible: ledger schema version "
+                f"{version or 'unknown'} is not the current {LEDGER_SCHEMA_VERSION}; "
+                "this ledger predates the current schema and is not migrated "
+                "(remove it or choose a fresh --ledger-dir)"
+            ]
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,22 +199,18 @@ class Ledger:
             if created:
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 os.close(fd)
-            info = os.lstat(path)
-            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-                raise LedgerError(["ledger_file_unsafe: ledger.db must be a regular file"])
-            if info.st_uid != os.getuid():
-                raise LedgerError(
-                    ["ledger_file_unsafe: ledger.db is not owned by the current user"]
-                )
-            if info.st_mode & 0o077:
-                raise LedgerError(["ledger_file_unsafe: ledger.db is accessible to group/others"])
+            _require_private_file(path, "ledger.db")
+            if not created:
+                # An existing ledger must prove a compatible schema before any
+                # writable connection is opened; incompatible ones are refused.
+                verify_schema_or_refuse(path)
             try:
                 conn = sqlite3.connect(str(path), timeout=30.0, isolation_level=None)
                 conn.execute("PRAGMA synchronous=FULL")
                 conn.executescript(_LEDGER_SCHEMA)
                 conn.execute(
                     "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
-                    (str(EVENTS_SCHEMA_VERSION),),
+                    (str(LEDGER_SCHEMA_VERSION),),
                 )
                 conn.execute(
                     "INSERT OR IGNORE INTO meta (key, value) VALUES ('created_at', ?)",
@@ -179,24 +223,20 @@ class Ledger:
 
     @classmethod
     def open_existing(cls, path: Path) -> Ledger:
-        """Open an existing ledger read-only-safe; refuse missing or unsafe files."""
+        """Open an existing ledger read-only; refuse missing or unsafe files."""
         if not path.is_file():
             raise LedgerError(["no event ledger for this worktree"])
-        info = os.lstat(path)
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-            raise LedgerError(["ledger_file_unsafe: ledger.db must be a regular file"])
-        if info.st_uid != os.getuid():
-            raise LedgerError(["ledger_file_unsafe: ledger.db is not owned by the current user"])
-        if info.st_mode & 0o077:
-            raise LedgerError(["ledger_file_unsafe: ledger.db is accessible to group/others"])
+        # Verify path, file and adjacent files before connecting, then connect
+        # with SQLite ``mode=ro`` so a status/dry-run pass cannot write at all.
+        _require_private_file(path, "ledger.db")
+        _require_private_dir(path.parent)
+        _audit_private_files(path.parent)
+        verify_schema_or_refuse(path)
         try:
-            conn = sqlite3.connect(str(path), timeout=30.0, isolation_level=None)
-            conn.execute("PRAGMA synchronous=FULL")
-            tables = {
-                row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-            }
-            if not {"events", "checkpoints", "meta"} <= tables:
-                raise LedgerError(["ledger_error: unrecognized ledger schema"])
+            conn = sqlite3.connect(
+                f"file:{path}?mode=ro", timeout=30.0, isolation_level=None, uri=True
+            )
+            conn.execute("PRAGMA query_only=ON")
         except sqlite3.Error as error:
             raise LedgerError([f"ledger_error: {error}"]) from None
         return cls(path, conn, created=False)
@@ -243,16 +283,18 @@ class Ledger:
 
     def checkpoints(self) -> list[dict[str, Any]]:
         rows = self.conn.execute(
-            "SELECT source, last_poll_at, outcome, detail FROM checkpoints ORDER BY source"
+            "SELECT source, repo, last_poll_at, outcome, detail FROM checkpoints "
+            "ORDER BY source, repo"
         ).fetchall()
         return [
             {
                 "source": str(source),
+                "repo": str(repo),
                 "last_poll_at": str(at),
                 "outcome": str(outcome),
                 "detail": str(detail) if detail is not None else None,
             }
-            for source, at, outcome, detail in rows
+            for source, repo, at, outcome, detail in rows
         ]
 
     def recent_events(self, limit: int) -> list[dict[str, Any]]:
@@ -345,27 +387,29 @@ class Ledger:
             error=str(row[9]) if row[9] is not None else None,
         )
 
-    def processed_identities(self, source: str, repo: str, limit: int = 1000) -> list[str]:
-        """Bounded scan of processed identities for one source scope."""
+    def processed_receipts(
+        self, source: str, repo: str, limit: int = 1000
+    ) -> list[tuple[str, str]]:
+        """Bounded scan of processed ``(identity, state)`` pairs for one scope."""
         rows = self.conn.execute(
-            "SELECT identity FROM events WHERE source = ? AND repo = ? AND status = 'processed' "
-            "ORDER BY processed_at DESC LIMIT ?",
+            "SELECT identity, state FROM events WHERE source = ? AND repo = ? "
+            "AND status = 'processed' ORDER BY processed_at DESC LIMIT ?",
             (source, repo, limit),
         ).fetchall()
-        return [str(row[0]) for row in rows]
+        return [(str(row[0]), str(row[1])) for row in rows]
 
     # -------------------------------------------------------------- writing
 
     def record_poll(
         self, outcomes: Sequence[SourceOutcome], *, now: str
-    ) -> dict[str, dict[str, int]]:
+    ) -> dict[tuple[str, str], dict[str, int]]:
         """Atomically upsert events and checkpoints for one poll.
 
-        Returns per-source counts ``{"new": n, "already_recorded": m}``. The
-        status of existing events is never reset, so replay and restart are
-        idempotent.
+        Returns per-outcome counts keyed by ``(source, repo)`` so multi-repo
+        polls never overwrite each other and totals stay aggregate. The status
+        of existing events is never reset, so replay and restart are idempotent.
         """
-        per_source: dict[str, dict[str, int]] = {}
+        per_outcome: dict[tuple[str, str], dict[str, int]] = {}
         try:
             self.conn.execute("BEGIN IMMEDIATE")
             for outcome in outcomes:
@@ -398,20 +442,21 @@ class Ledger:
                             (now, event.event_id),
                         )
                         already += 1
+                source, repo = checkpoint_key(outcome)
                 self.conn.execute(
-                    "INSERT INTO checkpoints (source, last_poll_at, outcome, detail) "
-                    "VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(source) DO UPDATE SET last_poll_at = excluded.last_poll_at, "
+                    "INSERT INTO checkpoints (source, repo, last_poll_at, outcome, detail) "
+                    "VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(source, repo) DO UPDATE SET last_poll_at = excluded.last_poll_at, "
                     "outcome = excluded.outcome, detail = excluded.detail",
-                    (outcome.source, now, outcome.outcome, outcome.detail),
+                    (source, repo, now, outcome.outcome, outcome.detail),
                 )
-                per_source[outcome.source] = {"new": new, "already_recorded": already}
+                per_outcome[(source, repo)] = {"new": new, "already_recorded": already}
             self.conn.execute("COMMIT")
         except BaseException:
             with contextlib.suppress(sqlite3.Error):
                 self.conn.execute("ROLLBACK")
             raise
-        return per_source
+        return per_outcome
 
     def mark_processed(
         self, event_id: str, *, action: str, action_evidence: dict[str, Any], now: str
@@ -419,7 +464,8 @@ class Ledger:
         """Inside the caller's transaction: record the handler outcome."""
         self.conn.execute(
             "UPDATE events SET status = 'processed', action = ?, action_evidence = ?, "
-            "processed_at = ?, attempts = attempts + 1, error = NULL WHERE event_id = ?",
+            "processed_at = ?, attempts = attempts + 1, error = NULL "
+            "WHERE event_id = ? AND status = 'pending'",
             (action, _dump_json(action_evidence), now, event_id),
         )
 
@@ -428,33 +474,39 @@ class Ledger:
         if attempted:
             self.conn.execute(
                 "UPDATE events SET status = 'error', error = ?, attempts = attempts + 1 "
-                "WHERE event_id = ?",
+                "WHERE event_id = ? AND status = 'pending'",
                 (reason, event_id),
             )
         else:
             self.conn.execute(
-                "UPDATE events SET status = 'error', error = ? WHERE event_id = ?",
+                "UPDATE events SET status = 'error', error = ? "
+                "WHERE event_id = ? AND status = 'pending'",
                 (reason, event_id),
             )
 
     def bump_attempts(self, event_id: str, *, reason: str, max_attempts: int) -> bool:
-        """Count one bounded retry; return True when the event is parked as error."""
+        """Count one bounded retry while the event is still pending.
+
+        Returns True when the event is parked as an explicit error. A row that
+        is missing or no longer pending (processed or parked concurrently) is
+        left untouched, so retries never clobber a settled outcome.
+        """
         with transaction(self.conn):
             row = self.conn.execute(
-                "SELECT attempts FROM events WHERE event_id = ?", (event_id,)
+                "SELECT attempts, status FROM events WHERE event_id = ?", (event_id,)
             ).fetchone()
-            if row is None:
+            if row is None or str(row[1]) != "pending":
                 return False
             attempts = int(row[0]) + 1
             if attempts >= max_attempts:
                 self.conn.execute(
                     "UPDATE events SET attempts = ?, status = 'error', error = ? "
-                    "WHERE event_id = ?",
+                    "WHERE event_id = ? AND status = 'pending'",
                     (attempts, reason, event_id),
                 )
                 return True
             self.conn.execute(
-                "UPDATE events SET attempts = ? WHERE event_id = ?",
+                "UPDATE events SET attempts = ? WHERE event_id = ? AND status = 'pending'",
                 (attempts, event_id),
             )
             return False

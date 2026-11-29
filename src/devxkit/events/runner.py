@@ -26,6 +26,7 @@ from .ledger import (
     Ledger,
     LedgerError,
     PendingSelection,
+    checkpoint_key,
     default_ledger_base,
     ledger_path,
     transaction,
@@ -43,7 +44,10 @@ from .models import (
 )
 from .sources import DEFAULT_MAX_DEP_CALLS, DEFAULT_MAX_ISSUES, DEFAULT_MAX_RUNS
 
-_ORIGIN_RE = re.compile(r"(?:github\.com[:/])([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+_ORIGIN_RE = re.compile(
+    r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+    r"([^/\s]+/[^/\s]+?)(?:\.git)?/?$"
+)
 FetchFactory = Callable[[], sources.Fetcher]
 
 DEFAULT_MAX_EVENTS = 50
@@ -78,7 +82,7 @@ class PollResult:
     root: Path
     outcomes: list[SourceOutcome]
     ledger: Ledger | None
-    per_source: dict[str, dict[str, int]]
+    per_outcome: dict[tuple[str, str], dict[str, int]]
     problems: list[dict[str, str]]
     complete: bool
     created: bool
@@ -153,29 +157,43 @@ def poll(cwd: Path, options: PollOptions) -> PollResult:
     repo_problem: str | None = None
     if needs_repo:
         repos, repo_problem = _network_repos(options, cwd)
-    fetch: sources.Fetcher | None = None
-    fetch_error: str | None = None
+    actions_fetch: sources.Fetcher | None = None
+    actions_fetch_error: str | None = None
+    inventory_fetch: sources.Fetcher | None = None
+    inventory_fetch_error: str | None = None
     if needs_repo and not repo_problem:
-        try:
-            fetch = (
-                options.fetch_factory()
-                if options.fetch_factory is not None
-                else gs.gh_fetcher(options.timeout)
-            )
-        except gs.TaskSourceError as error:
-            fetch_error = str(error)
+        # Workflow runs use the bounded single-page fetcher; the inventory keeps
+        # the task engine's own paginating fetcher and its truncation contract.
+        if _enabled(options, SOURCE_GITHUB_ACTIONS):
+            try:
+                actions_fetch = (
+                    options.fetch_factory()
+                    if options.fetch_factory is not None
+                    else sources.bounded_gh_fetcher(options.timeout)
+                )
+            except (sources.EventSourceError, gs.TaskSourceError) as error:
+                actions_fetch_error = str(error)
+        if _enabled(options, SOURCE_TASK_INVENTORY):
+            try:
+                inventory_fetch = (
+                    options.fetch_factory()
+                    if options.fetch_factory is not None
+                    else gs.gh_fetcher(options.timeout)
+                )
+            except (sources.EventSourceError, gs.TaskSourceError) as error:
+                inventory_fetch_error = str(error)
 
     if _enabled(options, SOURCE_GITHUB_ACTIONS):
         if repo_problem:
             outcomes.append(_source_error(SOURCE_GITHUB_ACTIONS, repo_problem))
-        elif fetch_error:
-            outcomes.append(_source_error(SOURCE_GITHUB_ACTIONS, fetch_error))
-        elif fetch is not None:
+        elif actions_fetch_error:
+            outcomes.append(_source_error(SOURCE_GITHUB_ACTIONS, actions_fetch_error))
+        elif actions_fetch is not None:
             for repo in repos:
                 try:
                     outcomes.append(
                         sources.github_actions_outcome(
-                            repo, fetch, max_runs=options.max_runs, branch=options.branch
+                            repo, actions_fetch, max_runs=options.max_runs, branch=options.branch
                         )
                     )
                 except sources.EventSourceError as error:
@@ -183,15 +201,15 @@ def poll(cwd: Path, options: PollOptions) -> PollResult:
     if _enabled(options, SOURCE_TASK_INVENTORY):
         if repo_problem:
             outcomes.append(_source_error(SOURCE_TASK_INVENTORY, repo_problem))
-        elif fetch_error:
-            outcomes.append(_source_error(SOURCE_TASK_INVENTORY, fetch_error))
-        elif fetch is not None:
+        elif inventory_fetch_error:
+            outcomes.append(_source_error(SOURCE_TASK_INVENTORY, inventory_fetch_error))
+        elif inventory_fetch is not None:
             for repo in repos:
                 try:
                     outcomes.append(
                         sources.task_inventory_outcome(
                             repo,
-                            fetch,
+                            inventory_fetch,
                             max_issues=options.max_issues,
                             max_dependency_calls=options.max_dependency_calls,
                         )
@@ -216,20 +234,19 @@ def poll(cwd: Path, options: PollOptions) -> PollResult:
     if options.dry_run:
         # Dry run: no directory is created and no row is written; dedupe is
         # answered read-only against an existing ledger when there is one.
+        # An unsafe or incompatible ledger is refused here too, never reported
+        # as "all new".
         existing: Ledger | None = None
         if ledger_file.is_file():
-            try:
-                existing = Ledger.open_existing(ledger_file)
-            except LedgerError:
-                existing = None
-        per_source = _dry_run_counts(outcomes, existing)
+            existing = Ledger.open_existing(ledger_file)
+        per_outcome = _dry_run_counts(outcomes, existing)
         if existing is not None:
             existing.close()
         return PollResult(
             root=root,
             outcomes=outcomes,
             ledger=None,
-            per_source=per_source,
+            per_outcome=per_outcome,
             problems=problems,
             complete=complete,
             created=False,
@@ -238,7 +255,7 @@ def poll(cwd: Path, options: PollOptions) -> PollResult:
 
     ledger = Ledger.open(base, root, now=options.now())
     try:
-        per_source = ledger.record_poll(outcomes, now=options.now())
+        per_outcome = ledger.record_poll(outcomes, now=options.now())
     except BaseException:
         ledger.close()
         raise
@@ -246,7 +263,7 @@ def poll(cwd: Path, options: PollOptions) -> PollResult:
         root=root,
         outcomes=outcomes,
         ledger=ledger,
-        per_source=per_source,
+        per_outcome=per_outcome,
         problems=problems,
         complete=complete,
         created=ledger.created,
@@ -278,8 +295,8 @@ def _cap_detail(detail: str, limit: int = 200) -> str:
 
 def _dry_run_counts(
     outcomes: list[SourceOutcome], existing: Ledger | None
-) -> dict[str, dict[str, int]]:
-    per_source: dict[str, dict[str, int]] = {}
+) -> dict[tuple[str, str], dict[str, int]]:
+    per_outcome: dict[tuple[str, str], dict[str, int]] = {}
     for outcome in outcomes:
         new = already = 0
         if existing is not None:
@@ -290,8 +307,11 @@ def _dry_run_counts(
                     new += 1
         else:
             new = len(outcome.events)
-        per_source[outcome.source] = {"new": new, "already_recorded": already}
-    return per_source
+        per_outcome[checkpoint_key(outcome)] = {
+            "new": new,
+            "already_recorded": already,
+        }
+    return per_outcome
 
 
 # ------------------------------------------------------------------ run-once
@@ -429,7 +449,7 @@ def poll_payload(result: PollResult, options: PollOptions) -> dict[str, Any]:
     sources_out: list[dict[str, Any]] = []
     totals = {"new": 0, "already_recorded": 0}
     for outcome in result.outcomes:
-        counts = result.per_source.get(outcome.source, {"new": 0, "already_recorded": 0})
+        counts = result.per_outcome.get(checkpoint_key(outcome), {"new": 0, "already_recorded": 0})
         totals["new"] += counts["new"]
         totals["already_recorded"] += counts["already_recorded"]
         sources_out.append(

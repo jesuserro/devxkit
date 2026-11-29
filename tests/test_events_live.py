@@ -1,9 +1,8 @@
 """Opt-in live test: poll a real repository's existing CI runs (read-only).
 
-Set ``DEVXKIT_EVENT_LIVE_REPO=OWNER/REPO`` (for example ``jesuserro/devxkit``)
-to run. Every GitHub access is a plain ``gh api --method GET`` of existing
-workflow runs; no workflow is triggered and nothing is written outside the
-disposable ledger directory.
+Set ``DEVXKIT_EVENT_LIVE_REPO=OWNER/REPO`` to run. Every GitHub access is a
+plain ``gh api --method GET`` of existing workflow runs; no workflow is
+triggered and nothing is written outside the disposable ledger directory.
 """
 
 from __future__ import annotations

@@ -5,6 +5,11 @@ derives one action label per (source, state), attaches the exact evidence the
 source recorded, and writes that outcome into the private ledger. It never
 merges, pushes, launches a process, edits GitHub or starts anything else; a
 recorded action is an input for the Director's explicit decision.
+
+Worker receipts are self-reports: a receipt never proves that a worker
+stopped, that its work passed, or that a task is complete. ``worker_reported``
+and ``worker_failed`` are non-actionable records; verifying the claim
+(exact-head CI review, worktree inspection) is a separate Director step.
 """
 
 from __future__ import annotations
@@ -38,12 +43,13 @@ _ACTIONS: dict[tuple[str, str], str] = {
     (SOURCE_LOCAL_CI, "fail"): "local_gate_fail",
     (SOURCE_LOCAL_CI, "timeout"): "local_gate_fail",
     (SOURCE_LOCAL_CI, "drift"): "local_gate_fail",
-    (SOURCE_WORKER_RECEIPTS, "pass"): "worker_completed",
+    (SOURCE_WORKER_RECEIPTS, "pass"): "worker_reported",
     (SOURCE_WORKER_RECEIPTS, "fail"): "worker_failed",
 }
 
-# Actions that signal a positive next step for the Director's review.
-_ACTIONABLE = {"ci_green", "task_ready", "local_gate_pass", "worker_completed"}
+# Actions that signal a positive next step for the Director's review. Worker
+# receipts are deliberately absent: they are self-reports, not verification.
+_ACTIONABLE = {"ci_green", "task_ready", "local_gate_pass"}
 
 _CONFLICT_SCAN_LIMIT = 1000
 
@@ -60,11 +66,12 @@ def derive_action(source: str, state: str) -> str:
 def handle(ledger: ledger_module.Ledger, row: EventRow, *, now: str) -> tuple[str, dict[str, Any]]:
     """Return (action, action_evidence) for one pending event row.
 
-    Raises :class:`HandlerConflict` when a verified worker completion
-    contradicts a different head already processed for the same task.
+    Raises :class:`HandlerConflict` when a verified worker receipt contradicts
+    a processed one: a different head for the same task, or the same head with
+    a different reported result.
     """
     if row.source == SOURCE_WORKER_RECEIPTS:
-        _check_receipt_head_conflict(ledger, row)
+        _check_receipt_conflict(ledger, row)
     action = derive_action(row.source, row.state)
     action_evidence: dict[str, Any] = {
         **row.evidence,
@@ -75,8 +82,8 @@ def handle(ledger: ledger_module.Ledger, row: EventRow, *, now: str) -> tuple[st
     return action, action_evidence
 
 
-def _check_receipt_head_conflict(ledger: ledger_module.Ledger, row: EventRow) -> None:
-    """A second completion for the same worker+task at a different head is a conflict.
+def _check_receipt_conflict(ledger: ledger_module.Ledger, row: EventRow) -> None:
+    """A receipt contradicting a processed receipt is an explicit conflict.
 
     The identity format is ``worker#task@head`` with a restricted worker
     charset, so parsing is deterministic. The scan is bounded to the most
@@ -87,15 +94,25 @@ def _check_receipt_head_conflict(ledger: ledger_module.Ledger, row: EventRow) ->
         task, head = rest.split("@", 1)
     except ValueError:
         raise HandlerConflict(f"identity_conflict: unparsable identity {row.identity!r}") from None
-    for identity in ledger.processed_identities(row.source, row.repo, limit=_CONFLICT_SCAN_LIMIT):
+    for identity, prior_state in ledger.processed_receipts(
+        row.source, row.repo, limit=_CONFLICT_SCAN_LIMIT
+    ):
         try:
             prior_worker, prior_rest = identity.split("#", 1)
             prior_task, prior_head = prior_rest.split("@", 1)
         except ValueError:
             continue
-        if prior_worker == worker and prior_task == task and prior_head != head:
+        if prior_worker != worker or prior_task != task:
+            continue
+        if prior_head != head:
             raise HandlerConflict(
                 "head_conflict: "
                 f"{worker}#{task} already processed at head {prior_head}, "
                 f"this receipt claims {head}"
+            )
+        if prior_state != row.state:
+            raise HandlerConflict(
+                "result_conflict: "
+                f"{worker}#{task}@{head} already processed as {prior_state!r}, "
+                f"this receipt reports {row.state!r}"
             )

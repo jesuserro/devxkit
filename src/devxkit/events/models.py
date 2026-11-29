@@ -27,8 +27,9 @@ ALL_SOURCES = (
 
 CLAIM = (
     "Private durable event ledger for this worktree only. Events carry exact "
-    "source evidence; the built-in handler records actionable outcomes and never "
-    "merges, launches or publishes anything."
+    "source evidence and are historical observations, not live readiness. The "
+    "built-in handler records outcomes (worker receipts stay self-reports) and "
+    "never merges, launches or publishes anything."
 )
 
 

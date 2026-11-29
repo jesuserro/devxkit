@@ -34,7 +34,10 @@ SourceOption = Annotated[
 ]
 ReceiptOption = Annotated[
     list[Path] | None,
-    typer.Option("--receipt", help="Structured worker completion receipt file (max 5)."),
+    typer.Option(
+        "--receipt",
+        help="Self-reported worker receipt file (owner-only, max 5; not proof of a PASS).",
+    ),
 ]
 BranchOption = Annotated[
     str | None, typer.Option("--branch", help="GitHub runs branch filter (github-actions only).")
@@ -103,8 +106,8 @@ def _resolve_repos(repos: list[str] | None) -> list[str]:
     for repo in repos:
         if not REPO_RE.match(repo):
             raise typer.BadParameter(f"repository must be OWNER/REPO: {repo!r}")
-        if repo not in resolved:
-            resolved.append(repo)
+        if repo.lower() not in resolved:
+            resolved.append(repo.lower())
     return resolved
 
 
@@ -190,10 +193,11 @@ def poll_command(
 ) -> None:
     """Read every enabled source once and record new events (bounded, no loop).
 
-    Sources: hosted GitHub workflow runs (GET, completed conclusions only),
-    normalized task inventory readiness, exact local CI evidence and explicit
-    structured worker receipts. Exit: 0 complete, 1 source error or explicit
-    problem, 2 refused (nothing was recorded).
+    Sources: hosted GitHub workflow runs (single-page GET, completed
+    conclusions only), normalized task inventory readiness, exact local CI
+    evidence verified against the current worktree, and explicit self-reported
+    worker receipts. Exit: 0 complete, 1 source error or explicit problem,
+    2 refused (nothing was recorded).
     """
     options = _options(
         repo,
@@ -239,7 +243,8 @@ def run_once_command(
     """One explicit pass: poll, then process pending events (transactional).
 
     Each event is processed inside its own transaction by the single built-in
-    handler, which records an actionable outcome with exact evidence. It never
+    handler, which records an outcome with exact evidence (worker receipts stay
+    non-actionable self-reports). It never
     merges, pushes or launches anything. Idempotent: already-processed events
     are never reprocessed. Exit: 0 complete, 1 source error or processing
     error, 2 refused (nothing was recorded).
@@ -367,7 +372,7 @@ def render_status(payload: dict[str, Any]) -> str:
     for checkpoint in payload["checkpoints"]:
         detail = f" - {checkpoint['detail']}" if checkpoint["detail"] else ""
         lines.append(
-            f"  {checkpoint['source']}: {checkpoint['outcome']} at "
+            f"  {checkpoint['source']} {checkpoint['repo']}: {checkpoint['outcome']} at "
             f"{checkpoint['last_poll_at']}{detail}"
         )
     for event in payload["events"]:
