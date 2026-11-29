@@ -15,6 +15,7 @@ from .distribution import (
     reconcile_cockpit,
     status_payload,
 )
+from .observe import discover_observations, sync_observers
 from .panes import collect_panes
 
 app = typer.Typer(help="Manage DevXKit-owned Herdr integrations.", no_args_is_help=True)
@@ -76,6 +77,61 @@ def panes_command(
             for line in pane.get("output", []):
                 typer.echo(f"    | {line}")
     if snapshot["server"] != "running":
+        raise typer.Exit(code=3)
+
+
+@cockpit_app.command("observe")
+def observe_command(
+    session: Annotated[
+        str | None,
+        typer.Option("--session", help="Named Herdr session (default: the default socket)."),
+    ] = None,
+    cwd: Annotated[
+        str | None,
+        typer.Option("--cwd", help="Project/worktree to discover (default: current directory)."),
+    ] = None,
+    all_projects: Annotated[
+        bool,
+        typer.Option("--all", help="Discover verifiable agents across all local projects."),
+    ] = False,
+    lines: Annotated[
+        int, typer.Option("--lines", help="Sanitized history lines per observer.")
+    ] = 80,
+    timeout: Annotated[
+        int,
+        typer.Option("--timeout", help="Bounded observer lifetime in seconds (max 3600)."),
+    ] = 600,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Discover and sync non-owning panes for externally launched agents."""
+    try:
+        observations, unresolved = discover_observations(cwd=cwd, all_projects=all_projects)
+        snapshot = sync_observers(
+            observations,
+            unresolved,
+            session=session,
+            lines=lines,
+            timeout=timeout,
+        )
+    except HerdrDistributionError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if json_output:
+        typer.echo(json.dumps(snapshot, indent=2, ensure_ascii=False, sort_keys=True))
+    else:
+        typer.echo(f"Herdr server: {snapshot['server']}")
+        for observer in snapshot["observers"]:
+            typer.echo(
+                f"{observer['action']}: external={observer['external_identity']} "
+                f"pane={observer['pane_id'] or '-'}"
+            )
+        for item in snapshot["unresolved"]:
+            typer.echo(
+                f"unknown: {item['agent']} {item['identity']} cwd={item['cwd'] or '?'} — "
+                f"{item['reason']}"
+            )
+        typer.echo(snapshot["completion_semantics"])
+    if snapshot["server"] != "running" or (not snapshot["observers"] and unresolved):
         raise typer.Exit(code=3)
 
 

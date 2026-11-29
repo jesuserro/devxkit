@@ -53,6 +53,51 @@ Read-only pane identity and redacted output (never starts a server):
 devxkit herdr cockpit panes --read 20
 ```
 
+### Observe a headless external Codex worker
+
+After an authorized director launches Codex outside Herdr, run one bounded sync
+from that worktree. No session ID or transcript path is needed:
+
+```bash
+devxkit herdr cockpit observe --cwd /srv/worktrees/example-api
+```
+
+The command discovers the current user's process through `/proc`, requires the
+exact `pid:starttime` identity, exact process/session cwd, and an open native
+rollout file with matching inode/device. It then creates or reuses a workspace
+labelled `DXK observe codex …` and runs only `devxkit agent tail` there. Repeating
+the command reuses an active observer; after its bounded timeout or after the
+observer is closed, repeat it to sync again. To sync every verifiable Codex
+worktree in one explicit invocation, use `--all`.
+
+For a named Herdr server, both sides name the same session:
+
+```bash
+# Operator starts or attaches the isolated Herdr session first
+herdr --session engineering
+
+# Director, after launching the external worker, runs a bounded sync
+devxkit herdr cockpit observe --session engineering --cwd /srv/worktrees/example-api
+```
+
+`observe` never starts a Herdr server. Closing/detaching its ordinary observer
+pane stops only the bounded tail; it has no PTY, ownership, signal, input, or
+cancellation relationship with the external worker. The pane shows only the
+existing sanitized DevXKit tail. Process exit, silence, a Herdr pane state, and
+even a native `task_complete` log event are evidence, not a claim that validation
+or the task succeeded; an externally launched process's exit code is unknown.
+
+Automatic live mapping currently fails closed for:
+
+- Codex processes that append and close their rollout instead of holding it open.
+- Claude and OpenCode, whose historical stores do not prove a live PID/session
+  binding.
+- Cursor, whose transcript format does not prove a project/session mapping.
+
+Those cases are printed as `unknown`; no observer pane is created by guessing.
+Historical `devxkit agent tail` commands remain available when an operator has
+separate, explicit session evidence. No WorkstationKit change is required.
+
 Evidence and decision: [herdr-cockpit-discovery.md](herdr-cockpit-discovery.md).
 
 For low-level Herdr diagnostics, the wrapped commands remain available:

@@ -712,10 +712,21 @@ def resolve(args: argparse.Namespace, sessions: list[Session], procfs: ProcFS) -
         )
         return None
     if args.pid is not None:
-        procs = [p for p in discover(procfs) if p.pid == args.pid and p.agent == "codex"]
+        procs = [
+            p
+            for p in discover(procfs)
+            if p.pid == args.pid
+            and p.agent == "codex"
+            and (args.start_ticks is None or p.starttime == args.start_ticks)
+        ]
         if not procs:
+            identity = (
+                f"{args.pid}:{args.start_ticks}"
+                if args.start_ticks is not None
+                else f"pid {args.pid}"
+            )
             note(
-                f"pid {args.pid} is not a live Codex process of this user "
+                f"{identity} is not a live Codex process of this user "
                 "(it may have exited or been reused)"
             )
             return None
@@ -1451,6 +1462,9 @@ def cmd_tail(args: argparse.Namespace) -> int:
             "have a verified native format; cursor fails closed"
         )
         return EXIT_USAGE
+    if args.start_ticks is not None and (args.pid is None or args.start_ticks < 0):
+        note("--start-ticks requires --pid and a non-negative value")
+        return EXIT_USAGE
     if (
         sum(x is not None and x is not False for x in (args.pid, args.session, args.latest or None))
         > 1
@@ -1639,6 +1653,12 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="live Codex PID, only if its session file is provably open",
+    )
+    tl.add_argument(
+        "--start-ticks",
+        type=int,
+        default=None,
+        help="with --pid: require this exact /proc starttime identity",
     )
     tl.add_argument(
         "--session",
