@@ -157,6 +157,8 @@ expect '"status": "unknown"'
 cat >"$W/bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
+  *"--method GET"*"/repos/o/r/actions/runs"*)
+    echo '[{"total_count":2,"workflow_runs":[{"id":11,"run_attempt":1,"head_sha":"0000000000000000000000000000000000000000","status":"completed","conclusion":"success","updated_at":"2026-01-02T00:00:00Z","html_url":"https://github.com/o/r/actions/runs/11","name":"test","event":"push"}]}]' ;;
   *"--method GET"*"/repos/o/r/issues/2/dependencies/blocked_by"*)
     echo '[[{"number":1,"state":"open","repository_url":"https://api.github.com/repos/o/r"}]]' ;;
   *"--method GET"*"/repos/o/r/issues"*)
@@ -169,6 +171,23 @@ check "task plan read-only dependency waves" 0 bash -c 'cd "$0" && devxkit task 
 expect '"kind": "task_plan"'
 expect '"read_only": true'
 expect '"o/r#2"'
+
+# --- event ledger (bounded durable pass, private dir outside HOME) ----------
+check "event dry run writes nothing" 0 bash -c 'cd "$0" && devxkit event poll --source local-ci --evidence-dir "$1" --ledger-dir "$2" --dry-run --json' "$W/delivery-consumer" "$W/ci-evidence" "$W/event-ledger"
+expect '"dry_run": true'
+[[ ! -e "$W/event-ledger" ]] && { pass=$((pass + 1)); echo "PASS    dry run created no ledger"; } ||
+	{ fail=$((fail + 1)); echo "FAIL    dry run created a ledger"; }
+check "event poll records ci and hosted runs" 0 bash -c 'cd "$0" && devxkit event poll --repo o/r --source github-actions --source local-ci --evidence-dir "$1" --ledger-dir "$2" --json' "$W/delivery-consumer" "$W/ci-evidence" "$W/event-ledger"
+expect '"new": 2'
+check "event run-once processes recorded actions" 0 bash -c 'cd "$0" && devxkit event run-once --repo o/r --source github-actions --source local-ci --evidence-dir "$1" --ledger-dir "$2" --json' "$W/delivery-consumer" "$W/ci-evidence" "$W/event-ledger"
+expect '"local_gate_pass"'
+expect '"ci_green"'
+expect '"processed": 2'
+check "event status reports durable counts" 0 bash -c 'cd "$0" && devxkit event status --ledger-dir "$1" --json' "$W/delivery-consumer" "$W/event-ledger"
+expect '"error": 0'
+check "event replay is idempotent" 0 bash -c 'cd "$0" && devxkit event run-once --repo o/r --source github-actions --source local-ci --evidence-dir "$1" --ledger-dir "$2" --json' "$W/delivery-consumer" "$W/ci-evidence" "$W/event-ledger"
+expect '"new": 0'
+expect '"processed": 0'
 
 # --- simulated GitNexus (native status + analyze writing repoPath) ----------
 cat >"$W/bin/gitnexus" <<'GNX'

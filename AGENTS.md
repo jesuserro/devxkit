@@ -22,6 +22,7 @@ lives in `pyproject.toml`.
 | Delivery readiness | `devxkit delivery status` |
 | Exact-head local gate | `devxkit ci plan` / `devxkit ci run --expected-head SHA` |
 | GitHub task inventory/plan | `devxkit task list` / `devxkit task plan` |
+| Event ledger | `devxkit event poll` / `run-once` / `status` |
 | Skill catalog | `devxkit skills list` |
 | Director procedure | `devxkit skills show devxkit-director-flow` |
 | Human/AI HTML catalog | `devxkit catalog export PATH` |
@@ -89,6 +90,7 @@ Run these native commands for ordinary work. The prepared-slice interface
 - `docs/cross-verification.md` — read-only cross-verification checklist.
 - `docs/validation.md` — canonical local gate and clean-HOME wheel smoke.
 - `docs/task-engine.md` — read-only GitHub task inventory and dependency planning.
+- `docs/events.md` — bounded durable event ledger: sources, identity, handler, limits.
 - `docs/local-ci.md` — `devxkit ci` exact-revision local runner, evidence and limits.
 - `releases/README.md` — public release and private milestone distinction.
 - `docs/devxkit-migration.md` — configuration bridges and consumer cutover guidance.

@@ -248,3 +248,18 @@ def test_playwright_resolve_and_doctor_json_contract(monkeypatch) -> None:
     assert doctor_data["status"] == "OK"
     assert doctor_data["target"] is None
     assert doctor_data["docker_probe"]["reason"] == "not_requested"
+
+
+def test_event_status_json_contract(tmp_path: Path, monkeypatch) -> None:
+    from tests.test_ci_runner import make_repo
+
+    root, _head = make_repo(tmp_path, ["true"])
+    monkeypatch.chdir(root)
+    missing = runner.invoke(
+        app, ["event", "status", "--ledger-dir", str(tmp_path / "ledger"), "--json"]
+    )
+    data = _assert_clean_json_stdout(missing, exit_code=1)
+    assert data["schema_version"] == 1
+    assert data["generator"] == "devxkit event status"
+    assert data["found"] is False
+    assert data["read_only"] is True
