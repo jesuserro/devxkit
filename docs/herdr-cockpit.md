@@ -63,11 +63,20 @@ devxkit herdr cockpit observe --cwd /srv/worktrees/example-api
 
 The command discovers the current user's process through `/proc`, requires the
 exact `pid:starttime` identity, exact process/session cwd, and an open native
-rollout file with matching inode/device. It then creates or reuses a workspace
-labelled `DXK observe codex …` and runs only `devxkit agent tail` there. Repeating
-the command reuses an active observer; after its bounded timeout or after the
-observer is closed, repeat it to sync again. To sync every verifiable Codex
-worktree in one explicit invocation, use `--all`.
+rollout file with matching inode/device. Observers use Herdr's own hierarchy:
+one workspace per canonical local repository family, labelled
+`DXK repo <name> <identity>`, and one tab per task/provider session, labelled
+`DXK codex [#issue] <id8> <key6>`, with the exact worktree as the tab pane's
+cwd. The family is the real path of the canonical Git common dir
+(`git rev-parse --path-format=absolute --git-common-dir`), so the main
+checkout, linked worktrees and detached worktrees share one space, while a
+different local repository family — even one with the same directory name —
+stays separate through its collision-resistant identity. Each sync runs only
+`devxkit agent tail` in its tab. Repeating the command reuses the active
+observer tab; after its bounded timeout or after the observer is closed,
+repeat it to sync again. To sync every verifiable Codex worktree in one
+explicit invocation, use `--all`. Pass `--issue N` to make the tab labels
+carry the issue number (labels only; identity never depends on them).
 
 For a named Herdr server, both sides name the same session:
 
@@ -108,16 +117,38 @@ unknown providers all fail closed (exit 3, nothing created). If the native file
 is not written yet, retry in a moment. Optional `--codex-home`, `--claude-home`
 and `--opencode-db` select non-default native stores.
 
-The resulting `DXK observe log <project> <agent> <id8> <key>` workspace runs
+The resulting observer tab (in the same `DXK repo <project> <identity>` family
+space, labelled `DXK <agent> [<#issue>] <id8> <key6>`) runs
 only the existing bounded, sanitized tail: Codex `--follow-log` (also for
 append-and-close writers; ends at a new `task_complete`, rotation or timeout),
 Claude explicit `--follow-log`, or OpenCode bounded `--watch`. It is log-only:
 no PID, process identity, liveness or success is claimed, and it is separate
 from the automatically proven Codex process observer above. The key is a hash of
-agent, id and exact cwd, so repeating the call reuses the same workspace; a
-labelled workspace whose pane is busy is left untouched and reported as
+agent, id and exact cwd, so repeating the call reuses the same tab; a
+labelled tab whose pane is busy is left untouched and reported as
 `reused` without claiming that its process is this observer. Prompts, tool
 arguments/results, reasoning, secrets and transcript paths are never shown.
+
+Labels are never trusted alone. A family space is claimed only when Herdr's
+native workspace token matches the family identity, or — after a server
+restart, which drops those display tokens — when every pane cwd in the
+candidate resolves to the same canonical common dir. A labelled tab is claimed
+only when it holds exactly one pane at the exact worktree. Duplicate
+family-workspace labels, duplicate tab labels, foreign pane cwds and
+unsupported tab APIs are refused fail-closed; nothing is renamed, moved,
+migrated or closed, and human workspaces stay untouched. Exact v1.1
+single-session workspaces (`DXK observe …`) keep working and are matched and
+reused unchanged before any new-layout creation; no automatic migration
+exists. Closing an observer tab or pane ends only that bounded tail; the
+external worker is outside Herdr's lifecycle.
+
+A directory that is not inside a Git repository keeps deterministic
+per-directory grouping (`DXK dir <name> <identity>`), so explicit log-only
+observation still has a stable, readable space there.
+
+The full isolated proof (real Herdr 0.9.5 on a private unique socket with a
+temporary HOME/XDG state, empty plugin registry verified first) is
+`tests/standalone/herdr_layout_check.sh`.
 
 If no Herdr server is running the command prints a next step and exits 3; it
 never starts one. The human attaches with the native client:

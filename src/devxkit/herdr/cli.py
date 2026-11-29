@@ -15,6 +15,7 @@ from .distribution import (
     reconcile_cockpit,
     status_payload,
 )
+from .layout import ISSUE_RE
 from .observe import (
     ExplicitEvidenceError,
     discover_observations,
@@ -133,6 +134,13 @@ def observe_command(
         int,
         typer.Option("--timeout", help="Bounded observer lifetime in seconds (max 3600)."),
     ] = 600,
+    issue: Annotated[
+        str | None,
+        typer.Option(
+            "--issue",
+            help="Optional issue number for readable tab labels; never used as identity.",
+        ),
+    ] = None,
     json_output: JSON_OUTPUT_OPTION = False,
 ) -> None:
     """Discover (or, with --agent/--agent-session, explicitly bind) and sync observer panes.
@@ -140,6 +148,9 @@ def observe_command(
     Automatic mode proves a live Codex process by pid+start ticks and open rollout.
     Explicit mode verifies the director's exact provider session id and cwd against
     native evidence, then tails the log only: no PID or liveness is claimed.
+    Observers use Herdr's native hierarchy: one workspace per canonical repository
+    family, one tab per task/provider session, exact worktree in the pane; exact
+    v1.1 single-session workspaces are reused unchanged when present.
     Observer panes never own, signal or control the external agent.
     """
     try:
@@ -148,6 +159,8 @@ def observe_command(
         unresolved = []
         if (agent is None) != (agent_session is None):
             raise HerdrDistributionError("--agent and --agent-session must be given together")
+        if issue is not None and not ISSUE_RE.match(issue):
+            raise HerdrDistributionError("--issue must be a plain issue number")
         if agent is not None and agent_session is not None:
             if all_projects:
                 raise HerdrDistributionError("--all conflicts with --agent/--agent-session")
@@ -177,6 +190,7 @@ def observe_command(
             session=session,
             lines=lines,
             timeout=timeout,
+            issue=issue,
         )
     except ExplicitEvidenceError as exc:
         typer.echo(f"UNRESOLVED: {exc}", err=True)
@@ -196,7 +210,17 @@ def observe_command(
                 if observer["external_identity"]
                 else "log-only (no process identity)"
             )
-            typer.echo(f"{observer['action']}: {who} pane={observer['pane_id'] or '-'}")
+            where = f" pane={observer['pane_id'] or '-'}"
+            if observer.get("tab_id"):
+                where += f" tab={observer['tab_id']}"
+            family = observer.get("family")
+            if family:
+                where += f" family={family['name']}/{family['identity']}"
+            elif observer.get("layout") == "legacy-workspace":
+                where += " family=legacy"
+            typer.echo(f"{observer['action']}: {who}{where}")
+            if observer["action"] in ("reused", "unresolved"):
+                typer.echo(f"    {observer['note']}")
         for item in snapshot["unresolved"]:
             typer.echo(
                 f"unknown: {item['agent']} {item['identity']} cwd={item['cwd'] or '?'} — "

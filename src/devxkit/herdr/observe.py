@@ -5,6 +5,11 @@ session without guessing: the exact ``pid:starttime`` process identity and an
 open rollout file with matching device/inode.  The observer is an ordinary
 Herdr shell pane running DevXKit's redacted tail; it never adopts or controls the
 external process.
+
+Since the native layout change, observers live in Herdr's own hierarchy: one
+workspace per canonical repository family, one tab per task/provider session,
+pane cwd = exact worktree. Exact v1.1 single-session workspaces keep working
+and are matched first; nothing is migrated, renamed, moved or closed.
 """
 
 from __future__ import annotations
@@ -38,10 +43,22 @@ from ..agent.observability import (
     scan_sessions,
 )
 from .distribution import HerdrDeps, HerdrDistributionError, _run, default_herdr_deps
+from .layout import (
+    FAMILY_TOKEN,
+    ISSUE_RE,
+    PANE_TOKEN,
+    RepoFamily,
+    family_from_workspace_token,
+    family_label,
+    resolve_repo_family,
+    tab_label,
+)
 from .panes import SESSION_NAME_RE, _json_or_none
 
 MAX_OBSERVE_TIMEOUT = 3600
 OBSERVER_LABEL_PREFIX = "DXK observe"
+LEGACY_LAYOUT = "legacy-workspace"
+FAMILY_LAYOUT = "family-tab"
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +118,17 @@ class _Target:
     tail_args: tuple[str, ...]
     identity: str | None
     mode: str
+    agent: str
+    session_ref: str
+
+
+@dataclass
+class _FamilyState:
+    """Per-sync resolution of one repository family's workspace."""
+
+    family: RepoFamily
+    workspace_id: str | None = None
+    refused_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,8 +364,17 @@ def sync_observers(
     timeout: int = 600,
     deps: HerdrDeps | None = None,
     command_prefix: tuple[str, ...] | None = None,
+    issue: str | None = None,
 ) -> dict[str, Any]:
-    """Create or reuse bounded observer panes; never start a Herdr server."""
+    """Create or reuse bounded observer panes; never start a Herdr server.
+
+    Layout: one Herdr workspace per canonical repository family (label
+    ``DXK repo <name> <identity>``), one tab per task/provider session, with
+    the exact worktree as the tab pane's cwd. Exact v1.1 single-session
+    workspaces are matched by their legacy label first and reused unchanged;
+    only targets without one join the family layout. Nothing is migrated,
+    renamed, moved or closed, and ambiguous labels are refused, never merged.
+    """
     if session is not None and not SESSION_NAME_RE.match(session):
         raise HerdrDistributionError("invalid Herdr session name")
     if not 1 <= lines <= MAX_LINES:
@@ -346,6 +383,8 @@ def sync_observers(
         raise HerdrDistributionError(
             f"--timeout must be between 1 and {MAX_OBSERVE_TIMEOUT} seconds"
         )
+    if issue is not None and not ISSUE_RE.match(issue):
+        raise HerdrDistributionError("--issue must be a plain issue number")
     homes = explicit_homes or {}
     explicit = explicit or []
     targets = [_auto_target(item, lines, timeout) for item in observations] + [
@@ -360,67 +399,353 @@ def sync_observers(
     if workspaces is None:
         return _snapshot("not_running", observations, unresolved, [], explicit)
 
-    results: list[dict[str, Any]] = []
-    for target in targets:
-        matches = [item for item in workspaces if item.get("label") == target.label]
-        if len(matches) > 1:
-            results.append(_observer_result(target, "unresolved", None, "duplicate labels"))
+    ordered, conflicts = _dedupe_targets(targets)
+    results = list(conflicts)
+    tail_prefix = command_prefix or (sys.executable, "-m", "devxkit.main")
+    family_states: dict[str, _FamilyState] = {}
+    family_of_cwd: dict[str, str] = {}
+    for target in ordered:
+        legacy = _legacy_observer(prefix, target, workspaces, tail_prefix, effective)
+        if legacy is not None:
+            results.append(legacy)
             continue
-        if matches:
-            workspace_id = _string(matches[0].get("workspace_id"))
-            created = False
-        else:
-            workspace_id = _create_workspace(prefix, target, effective)
-            created = True
-            workspaces.append({"workspace_id": workspace_id, "label": target.label})
-        if workspace_id is None:
-            results.append(_observer_result(target, "unresolved", None, "workspace id unavailable"))
-            continue
-        pane_id = _single_pane(prefix, workspace_id, target.cwd, effective)
-        if pane_id is None:
+        try:
             results.append(
-                _observer_result(
-                    target, "unresolved", workspace_id, "observer workspace is not single-pane"
-                )
-            )
-            continue
-        if not _pane_available(prefix, pane_id, effective):
-            results.append(
-                _observer_result(
+                _family_observer(
+                    prefix,
                     target,
-                    "reused",
-                    workspace_id,
-                    "labelled workspace exists and its pane is busy; left untouched "
-                    "(not verified to be this observer)",
-                    pane_id,
+                    issue,
+                    workspaces,
+                    tail_prefix,
+                    family_states,
+                    family_of_cwd,
+                    effective,
                 )
             )
-            continue
-        tail_prefix = command_prefix or (sys.executable, "-m", "devxkit.main")
-        completed = _run(
-            effective.run,
-            [*prefix, "pane", "run", pane_id, shlex.join([*tail_prefix, *target.tail_args])],
-            timeout=10,
-        )
-        if completed.returncode != 0:
+        except _AmbiguousFamilyError as exc:
+            state = family_states[family_of_cwd[target.cwd]]
+            state.refused_reason = str(exc) + "; refusing as ambiguous"
             results.append(
                 _observer_result(
-                    target, "unresolved", workspace_id, "unable to run observer", pane_id
+                    target, "unresolved", None, state.refused_reason, None, family=state.family
                 )
             )
+    return _snapshot("running", observations, unresolved, results, explicit)
+
+
+def _dedupe_targets(targets: list[_Target]) -> tuple[list[_Target], list[dict[str, Any]]]:
+    """One target per deterministic session key; collisions are refused."""
+    by_key: dict[str, _Target] = {}
+    conflicts: list[dict[str, Any]] = []
+    for target in sorted(targets, key=lambda item: (item.cwd, item.agent, item.key)):
+        seen = by_key.get(target.key)
+        if seen is None:
+            by_key[target.key] = target
             continue
-        results.append(
+        if (seen.agent, seen.cwd, seen.session_ref, seen.mode) == (
+            target.agent,
+            target.cwd,
+            target.session_ref,
+            target.mode,
+        ):
+            continue  # exact duplicate of the same observation
+        conflicts.append(
             _observer_result(
-                target,
-                "created" if created else "synced",
-                workspace_id,
-                "bounded sanitized tail; external exit status remains unknown"
-                if target.mode == "process"
-                else "bounded sanitized log-only tail; no process or liveness claimed",
-                pane_id,
+                target, "unresolved", None, "conflicting targets share one session key", None
             )
         )
-    return _snapshot("running", observations, unresolved, results, explicit)
+    return sorted(by_key.values(), key=lambda item: (item.cwd, item.key)), conflicts
+
+
+def _legacy_observer(
+    prefix: list[str],
+    target: _Target,
+    workspaces: list[dict[str, Any]],
+    tail_prefix: tuple[str, ...],
+    deps: HerdrDeps,
+) -> dict[str, Any] | None:
+    """Reuse an exact v1.1 single-session observer workspace, or None."""
+    matches = [item for item in workspaces if item.get("label") == target.label]
+    if not matches:
+        return None
+    if len(matches) > 1:
+        return _observer_result(
+            target, "unresolved", None, "duplicate labels", None, layout=LEGACY_LAYOUT
+        )
+    workspace_id = _string(matches[0].get("workspace_id"))
+    if workspace_id is None:
+        return _observer_result(
+            target, "unresolved", None, "workspace id unavailable", None, layout=LEGACY_LAYOUT
+        )
+    pane_id = _single_pane(prefix, workspace_id, target.cwd, deps)
+    if pane_id is None:
+        return _observer_result(
+            target,
+            "unresolved",
+            workspace_id,
+            "observer workspace is not single-pane",
+            None,
+            layout=LEGACY_LAYOUT,
+        )
+    result = _activate(
+        prefix,
+        target,
+        workspace_id,
+        pane_id,
+        tail_prefix,
+        deps,
+        created=False,
+        layout=LEGACY_LAYOUT,
+    )
+    result["note"] = f"v1.1 observer workspace reused unchanged; {result['note']}"
+    return result
+
+
+def _family_observer(
+    prefix: list[str],
+    target: _Target,
+    issue: str | None,
+    workspaces: list[dict[str, Any]],
+    tail_prefix: tuple[str, ...],
+    family_states: dict[str, _FamilyState],
+    family_of_cwd: dict[str, str],
+    deps: HerdrDeps,
+) -> dict[str, Any]:
+    """Place one observer as a tab of its repository family's workspace."""
+    family_key = family_of_cwd.get(target.cwd)
+    if family_key is None:
+        resolved = resolve_repo_family(target.cwd)
+        if resolved is None:
+            return _observer_result(
+                target, "unresolved", None, "observation cwd is unavailable", None
+            )
+        family_key = resolved.family_key
+        family_of_cwd[target.cwd] = family_key
+        family_states.setdefault(family_key, _FamilyState(resolved))
+    state = family_states[family_key]
+    family = state.family
+
+    auto_tab: dict[str, Any] | None = None
+    if state.refused_reason is not None:
+        return _observer_result(
+            target, "unresolved", None, state.refused_reason, None, family=family
+        )
+    if state.workspace_id is None:
+        claimed = _claim_family_workspace(prefix, target, family, workspaces, deps)
+        if claimed is None:
+            state.refused_reason = (
+                "a workspace already carries the family label but is not verified as "
+                "this repository family's DevXKit space; left untouched (no migration "
+                "or closing)"
+            )
+            return _observer_result(
+                target, "unresolved", None, state.refused_reason, None, family=family
+            )
+        workspace_id, auto_tab = claimed
+        if not workspace_id:
+            return _observer_result(
+                target,
+                "unresolved",
+                None,
+                "unable to create the family workspace",
+                None,
+                family=family,
+            )
+        state.workspace_id = workspace_id
+    else:
+        workspace_id = state.workspace_id
+
+    tab_name = tab_label(target.agent, target.session_ref, target.key, issue)
+    created_tab, tab_id, pane_id, tab_note = _resolve_tab(
+        prefix, target, workspace_id, tab_name, auto_tab, deps
+    )
+    if tab_id is None or pane_id is None:
+        return _observer_result(
+            target,
+            "unresolved",
+            workspace_id,
+            tab_note or "observer tab pane is unavailable",
+            None,
+            family=family,
+            tab=tab_name,
+        )
+    result = _activate(
+        prefix, target, workspace_id, pane_id, tail_prefix, deps, created=created_tab
+    )
+    result["tab_id"] = tab_id
+    result["tab_label"] = tab_name
+    result["family"] = {
+        "name": family.name,
+        "identity": family.identity,
+        "source": family.source,
+    }
+    if tab_note:
+        result["note"] = f"{tab_note}; {result['note']}"
+    return result
+
+
+def _claim_family_workspace(
+    prefix: list[str],
+    target: _Target,
+    family: RepoFamily,
+    workspaces: list[dict[str, Any]],
+    deps: HerdrDeps,
+) -> tuple[str, dict[str, Any] | None] | None:
+    """Find or create the family workspace; ``None`` refuses a foreign claim.
+
+    Returns ``(workspace_id, auto_tab)``; ``auto_tab`` is non-None only right
+    after this call created the workspace, so its first tab can host the
+    triggering target without an extra tab.
+    """
+    label = family_label(family)
+    matches = [item for item in workspaces if item.get("label") == label]
+    if len(matches) > 1:
+        raise _AmbiguousFamilyError("several workspaces already carry the family label")
+    if matches:
+        workspace = matches[0]
+        workspace_id = _string(workspace.get("workspace_id"))
+        if workspace_id is None:
+            raise _AmbiguousFamilyError("family workspace id unavailable")
+        if family_from_workspace_token(workspace.get("tokens")) == family.identity:
+            return workspace_id, None
+        if _workspace_panes_match_family(prefix, workspace_id, family, deps):
+            return workspace_id, None
+        return None
+    created = _create_family_workspace(prefix, target, family, deps)
+    if created is None:
+        return "", None  # creation failed; retryable on a later sync
+    workspace_id, tab, pane = created
+    _report_workspace_token(prefix, workspace_id, family.identity, deps)
+    return workspace_id, {"tab_id": tab, "pane_id": pane}
+
+
+class _AmbiguousFamilyError(HerdrDistributionError):
+    """The family label is ambiguous; every family target must be refused."""
+
+
+def _workspace_panes_match_family(
+    prefix: list[str],
+    workspace_id: str,
+    family: RepoFamily,
+    deps: HerdrDeps,
+) -> bool:
+    """Degraded verification without tokens: every pane cwd must be in the family.
+
+    Native display tokens do not survive a Herdr server restart, so reuse after
+    a restart falls back to the evidence v1.1 already trusted (exact pane
+    cwds), resolved through the canonical common dir.
+    """
+    panes = _safe_pane_list(prefix, workspace_id, deps)
+    if not panes:
+        return False
+    for pane in panes:
+        cwd = pane.get("cwd")
+        if not isinstance(cwd, str) or not cwd:
+            return False
+        pane_family = resolve_repo_family(cwd)
+        if pane_family is None or pane_family.family_key != family.family_key:
+            return False
+    return True
+
+
+def _resolve_tab(
+    prefix: list[str],
+    target: _Target,
+    workspace_id: str,
+    tab_name: str,
+    auto_tab: dict[str, Any] | None,
+    deps: HerdrDeps,
+) -> tuple[bool, str | None, str | None, str | None]:
+    """Claim or create the observer tab; returns (created, tab_id, pane_id, note)."""
+    if auto_tab is not None:
+        tab_id = _rename_auto_tab(prefix, auto_tab, tab_name, deps)
+        if tab_id is None:
+            return (
+                False,
+                None,
+                None,
+                (
+                    "unable to label the auto-created tab; no observer claimed "
+                    "(the family workspace remains reusable)"
+                ),
+            )
+        pane_id = _string(auto_tab.get("pane_id"))
+        if pane_id is None:
+            return False, None, None, "auto-created tab pane id unavailable"
+        _report_pane_token(prefix, pane_id, target.key, deps)
+        return True, tab_id, pane_id, None
+
+    tabs = _tab_list(prefix, workspace_id, deps)
+    matches = [item for item in tabs if item.get("label") == tab_name]
+    if len(matches) > 1:
+        return False, None, None, "several tabs already carry the observer label; refusing"
+    if matches:
+        tab_id = _string(matches[0].get("tab_id"))
+        if tab_id is None:
+            return False, None, None, "observer tab id unavailable"
+        pane_id = _single_tab_pane(prefix, workspace_id, tab_id, target.cwd, deps)
+        if pane_id is None:
+            return (
+                False,
+                None,
+                None,
+                "observer tab is not single-pane at the exact worktree; left untouched",
+            )
+        return False, tab_id, pane_id, None
+
+    created = _create_tab(prefix, workspace_id, target.cwd, tab_name, deps)
+    if created is None:
+        return False, None, None, "unable to create the observer tab"
+    tab_id, pane_id = created
+    _report_pane_token(prefix, pane_id, target.key, deps)
+    return True, tab_id, pane_id, None
+
+
+def _activate(
+    prefix: list[str],
+    target: _Target,
+    workspace_id: str,
+    pane_id: str,
+    tail_prefix: tuple[str, ...],
+    deps: HerdrDeps,
+    *,
+    created: bool,
+    layout: str = FAMILY_LAYOUT,
+) -> dict[str, Any]:
+    """Run the bounded tail in an available pane; busy panes stay untouched."""
+    if not _pane_available(prefix, pane_id, deps):
+        return _observer_result(
+            target,
+            "reused",
+            workspace_id,
+            "labelled pane exists and is busy; left untouched (not verified to be this observer)",
+            pane_id,
+            layout=layout,
+        )
+    completed = _run(
+        deps.run,
+        [*prefix, "pane", "run", pane_id, shlex.join([*tail_prefix, *target.tail_args])],
+        timeout=10,
+    )
+    if completed.returncode != 0:
+        return _observer_result(
+            target,
+            "unresolved",
+            workspace_id,
+            "unable to run observer",
+            pane_id,
+            layout=layout,
+        )
+    return _observer_result(
+        target,
+        "created" if created else "synced",
+        workspace_id,
+        "bounded sanitized tail; external exit status remains unknown"
+        if target.mode == "process"
+        else "bounded sanitized log-only tail; no process or liveness claimed",
+        pane_id,
+        layout=layout,
+    )
 
 
 def _auto_target(observation: Observation, lines: int, timeout: int) -> _Target:
@@ -445,6 +770,8 @@ def _auto_target(observation: Observation, lines: int, timeout: int) -> _Target:
         ),
         identity=observation.identity,
         mode="process",
+        agent="codex",
+        session_ref=observation.session_ref,
     )
 
 
@@ -468,6 +795,8 @@ def _explicit_target(
         ),
         identity=None,
         mode="log-only",
+        agent=item.agent,
+        session_ref=item.session_ref,
     )
 
 
@@ -486,7 +815,10 @@ def _workspace_list(prefix: list[str], deps: HerdrDeps) -> list[dict[str, Any]] 
     return [item for item in raw if isinstance(item, dict)]
 
 
-def _create_workspace(prefix: list[str], target: _Target, deps: HerdrDeps) -> str | None:
+def _create_family_workspace(
+    prefix: list[str], target: _Target, family: RepoFamily, deps: HerdrDeps
+) -> tuple[str, str, str] | None:
+    """Create the family workspace at the target's exact worktree; no focus."""
     completed = _run(
         deps.run,
         [
@@ -496,17 +828,163 @@ def _create_workspace(prefix: list[str], target: _Target, deps: HerdrDeps) -> st
             "--cwd",
             target.cwd,
             "--label",
-            target.label,
+            family_label(family),
             "--no-focus",
         ],
         timeout=10,
     )
     if completed.returncode != 0:
         return None
-    payload = _json_or_none(completed.stdout)
-    result = payload.get("result") if isinstance(payload, dict) else None
+    result = _result_payload(completed, "workspace create")
     workspace = result.get("workspace") if isinstance(result, dict) else None
-    return _string(workspace.get("workspace_id")) if isinstance(workspace, dict) else None
+    tab = result.get("tab") if isinstance(result, dict) else None
+    pane = result.get("root_pane") if isinstance(result, dict) else None
+    workspace_id = _string(workspace.get("workspace_id")) if isinstance(workspace, dict) else None
+    tab_id = _string(tab.get("tab_id")) if isinstance(tab, dict) else None
+    pane_id = _string(pane.get("pane_id")) if isinstance(pane, dict) else None
+    if workspace_id is None or tab_id is None or pane_id is None:
+        return None
+    return workspace_id, tab_id, pane_id
+
+
+def _rename_auto_tab(
+    prefix: list[str], auto_tab: dict[str, Any], tab_name: str, deps: HerdrDeps
+) -> str | None:
+    """Rename the tab this sync just created; never rename existing tabs."""
+    tab_id = _string(auto_tab.get("tab_id"))
+    if tab_id is None:
+        return None
+    completed = _run(deps.run, [*prefix, "tab", "rename", tab_id, tab_name], timeout=10)
+    if completed.returncode != 0:
+        return None
+    result = _result_payload(completed, "tab rename")
+    tab = result.get("tab") if isinstance(result, dict) else None
+    renamed = _string(tab.get("label")) if isinstance(tab, dict) else None
+    return tab_id if renamed == tab_name else None
+
+
+def _create_tab(
+    prefix: list[str], workspace_id: str, cwd: str, tab_name: str, deps: HerdrDeps
+) -> tuple[str, str] | None:
+    """Create one observer tab with the exact worktree cwd; no focus."""
+    completed = _run(
+        deps.run,
+        [
+            *prefix,
+            "tab",
+            "create",
+            "--workspace",
+            workspace_id,
+            "--cwd",
+            cwd,
+            "--label",
+            tab_name,
+            "--no-focus",
+        ],
+        timeout=10,
+    )
+    if completed.returncode != 0:
+        return None
+    result = _result_payload(completed, "tab create")
+    tab = result.get("tab") if isinstance(result, dict) else None
+    pane = result.get("root_pane") if isinstance(result, dict) else None
+    tab_id = _string(tab.get("tab_id")) if isinstance(tab, dict) else None
+    pane_id = _string(pane.get("pane_id")) if isinstance(pane, dict) else None
+    if tab_id is None or pane_id is None:
+        return None
+    return tab_id, pane_id
+
+
+def _tab_list(prefix: list[str], workspace_id: str, deps: HerdrDeps) -> list[dict[str, Any]]:
+    completed = _run(deps.run, [*prefix, "tab", "list", "--workspace", workspace_id], timeout=10)
+    if completed.returncode != 0:
+        raise HerdrDistributionError("Unable to list Herdr tabs")
+    result = _result_payload(completed, "tab list")
+    raw = result.get("tabs") if isinstance(result, dict) else None
+    if not isinstance(raw, list):
+        raise HerdrDistributionError("Herdr returned an unexpected tab list response")
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def _pane_list(prefix: list[str], workspace_id: str, deps: HerdrDeps) -> list[dict[str, Any]]:
+    completed = _run(deps.run, [*prefix, "pane", "list", "--workspace", workspace_id], timeout=10)
+    if completed.returncode != 0:
+        raise HerdrDistributionError("Unable to list Herdr panes")
+    result = _result_payload(completed, "pane list")
+    raw = result.get("panes") if isinstance(result, dict) else None
+    if not isinstance(raw, list):
+        raise HerdrDistributionError("Herdr returned an unexpected pane list response")
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def _safe_pane_list(prefix: list[str], workspace_id: str, deps: HerdrDeps) -> list[dict[str, Any]]:
+    """Per-target pane listing: unavailable means unverified, never a crash."""
+    try:
+        return _pane_list(prefix, workspace_id, deps)
+    except HerdrDistributionError:
+        return []
+
+
+def _single_tab_pane(
+    prefix: list[str], workspace_id: str, tab_id: str, expected_cwd: str, deps: HerdrDeps
+) -> str | None:
+    """The claimed tab must hold exactly one pane at the exact worktree."""
+    panes = _safe_pane_list(prefix, workspace_id, deps)
+    panes = [item for item in panes if item.get("tab_id") == tab_id]
+    if len(panes) != 1:
+        return None
+    pane_cwd = _string(panes[0].get("cwd"))
+    if pane_cwd is None or os.path.realpath(pane_cwd) != os.path.realpath(expected_cwd):
+        return None
+    return _string(panes[0].get("pane_id"))
+
+
+def _report_workspace_token(
+    prefix: list[str], workspace_id: str, identity: str, deps: HerdrDeps
+) -> bool:
+    """Attach native display-only ownership evidence; non-fatal on failure."""
+    completed = _run(
+        deps.run,
+        [
+            *prefix,
+            "workspace",
+            "report-metadata",
+            workspace_id,
+            "--source",
+            "devxkit",
+            "--token",
+            f"{FAMILY_TOKEN}={identity}",
+        ],
+        timeout=10,
+    )
+    return completed.returncode == 0
+
+
+def _report_pane_token(prefix: list[str], pane_id: str, key: str, deps: HerdrDeps) -> bool:
+    """Attach native display-only observer evidence; non-fatal on failure."""
+    completed = _run(
+        deps.run,
+        [
+            *prefix,
+            "pane",
+            "report-metadata",
+            pane_id,
+            "--source",
+            "devxkit",
+            "--token",
+            f"{PANE_TOKEN}={key}",
+        ],
+        timeout=10,
+    )
+    return completed.returncode == 0
+
+
+def _result_payload(completed: Any, operation: str) -> dict[str, Any]:
+    payload = _json_or_none(completed.stdout) or _json_or_none(completed.stderr)
+    result = payload.get("result") if isinstance(payload, dict) else None
+    if not isinstance(result, dict):
+        raise HerdrDistributionError(f"Herdr returned an unexpected {operation} response")
+    return result
 
 
 def _single_pane(
@@ -554,6 +1032,21 @@ def _snapshot(
         "server": server,
         "ownership": "observer panes own only the bounded tail, never the external agent",
         "completion_semantics": "exit, silence, or pane state never proves task success",
+        "layout": {
+            "workspace": (
+                "one DXK repo/dir <name> <identity> space per canonical repository "
+                "family (Git common dir real path); directories without Git metadata "
+                "group per directory"
+            ),
+            "tab": (
+                "one DXK <agent>[ #issue] <session8> <key6> tab per task/provider "
+                "session, pane cwd = exact worktree"
+            ),
+            "reuse": (
+                "exact v1.1 observer workspaces are matched first and reused "
+                "unchanged; nothing is migrated, renamed, moved or closed"
+            ),
+        },
         "observations": [asdict(item) for item in observations],
         "explicit": [asdict(item) for item in explicit or []],
         "unresolved": [asdict(item) for item in unresolved],
@@ -570,8 +1063,12 @@ def _observer_result(
     workspace_id: str | None,
     note: str,
     pane_id: str | None = None,
+    *,
+    layout: str | None = None,
+    family: RepoFamily | None = None,
+    tab: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    result: dict[str, Any] = {
         "observer_key": target.key,
         "external_identity": target.identity,
         "mode": target.mode,
@@ -580,6 +1077,17 @@ def _observer_result(
         "action": action,
         "note": note,
     }
+    if layout is not None:
+        result["layout"] = layout
+    if family is not None:
+        result["family"] = {
+            "name": family.name,
+            "identity": family.identity,
+            "source": family.source,
+        }
+    if tab is not None:
+        result["tab_label"] = tab
+    return result
 
 
 def _unsupported_reason(agent: str) -> str:
