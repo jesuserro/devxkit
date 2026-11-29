@@ -25,6 +25,15 @@ from .usage import (
     render_usage_totals,
     resolve_usage_time_window,
 )
+from .usage_quota import (
+    DEFAULT_DAYS,
+    DEFAULT_STALE_AFTER_SECONDS,
+    DEFAULT_TIMEOUT_SECONDS,
+    MAX_TIMEOUT_SECONDS,
+    PROVIDERS,
+    build_inventory,
+    render_inventory,
+)
 
 usage_app = typer.Typer(
     help="Inspect local backend usage captured in agent runs.", no_args_is_help=True
@@ -162,6 +171,62 @@ def usage_totals_command(
     except AgentConfigError as error:
         typer.echo(f"ERROR: {error}", err=True)
         raise typer.Exit(code=1) from None
+
+
+@usage_app.command(name="quota")
+def usage_quota_command(
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", help="One of: codex, claude, opencode, cursor."),
+    ] = None,
+    claude_log: Annotated[
+        Path | None,
+        typer.Option(
+            "--claude-log",
+            help="Explicit Claude stream-json log to read rate_limit_event status from.",
+        ),
+    ] = None,
+    days: Annotated[
+        int, typer.Option("--days", min=1, max=366, help="History window in days.")
+    ] = DEFAULT_DAYS,
+    timeout: Annotated[
+        float,
+        typer.Option(
+            "--timeout",
+            min=1,
+            max=MAX_TIMEOUT_SECONDS,
+            help="Per-source timeout in seconds.",
+        ),
+    ] = DEFAULT_TIMEOUT_SECONDS,
+    stale_after: Annotated[
+        int,
+        typer.Option("--stale-after", min=1, help="Seconds after which a snapshot is stale."),
+    ] = DEFAULT_STALE_AFTER_SECONDS,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Read-only provider quota, history, context and estimated-cost inventory.
+
+    Never runs a model turn, reads credentials, or scrapes. Unsupported sources
+    are reported as unknown.
+    """
+    if provider is not None and provider not in PROVIDERS:
+        raise typer.BadParameter(f"provider must be one of: {', '.join(PROVIDERS)}")
+    try:
+        root: Path | None = git_root(Path.cwd())
+    except Exception:
+        root = None
+    payload = build_inventory(
+        providers=(provider,) if provider else PROVIDERS,
+        claude_log=claude_log,
+        days=days,
+        timeout=timeout,
+        stale_after=stale_after,
+        root=root,
+    )
+    if json_output:
+        echo_json(payload)
+        return
+    typer.echo(render_inventory(payload), nl=False)
 
 
 @usage_app.command(name="export")

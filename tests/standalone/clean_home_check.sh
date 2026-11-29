@@ -149,6 +149,9 @@ check "ci run exact head" 0 bash -c 'cd "$0" && devxkit ci run --expected-head "
 expect '"result": "pass"'
 check "ci status matches head" 0 bash -c 'cd "$0" && devxkit ci status --evidence-dir "$1" --json' "$W/delivery-consumer" "$W/ci-evidence"
 expect '"matches_current_head": true'
+check "usage quota unknown provider is honest" 0 bash -c 'cd "$0" && devxkit agent usage quota --provider cursor --json' "$W/delivery-consumer"
+expect '"read_only": true'
+expect '"status": "unknown"'
 
 # --- simulated GitNexus (native status + analyze writing repoPath) ----------
 cat >"$W/bin/gitnexus" <<'GNX'

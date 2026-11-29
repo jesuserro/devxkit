@@ -6,6 +6,7 @@ devxkit_commands:
   - devxkit agent usage history
   - devxkit agent usage totals
   - devxkit agent usage export
+  - devxkit agent usage quota
 ---
 
 # devxkit usage observability
@@ -28,7 +29,16 @@ devxkit agent usage history
 devxkit agent usage totals
 devxkit agent usage export --format json
 devxkit agent usage export --format csv
+devxkit agent usage quota [--provider codex|claude|opencode|cursor] [--claude-log PATH] [--days N] [--json]
 ```
+
+`quota` is a read-only inventory (`schema_version: 1`) that keeps four facts apart:
+provider quota windows (`used_percent`, derived `percent_remaining`, explicit
+`resets_at` and `fresh|stale|unknown`), historical tokens, context and estimated
+cost. Sources: Codex native `app-server` `account/rateLimits/read` (no model turn);
+Claude `rate_limit_event` status from an explicit stream-json log only (status, no
+percentage); OpenCode `stats --json` history/estimate (quota unknown); Cursor
+unknown. Unsupported is `unknown`, never guessed. See `docs/agent-observability.md`.
 
 Filtered examples:
 
