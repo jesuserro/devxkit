@@ -312,3 +312,58 @@ def test_cleanup_without_server_is_reported() -> None:
         observer_key=KEY_A, task_complete=True, deps=FakeHerdr(running=False).deps()
     )
     assert payload["server"] == "not_running"
+
+
+def test_cleanup_unknown_inspection_never_plans_or_closes(monkeypatch, tmp_path: Path) -> None:
+    fake = _two_tabs(tmp_path)
+    monkeypatch.setattr(
+        "devxkit.herdr.cleanup._inspect",
+        lambda *_args: {"server": "running", "action": "unknown", "checks": []},
+    )
+    for apply in (False, True):
+        result = plan_observer_cleanup(
+            observer_key=KEY_A, task_complete=True, apply=apply, deps=fake.deps()
+        )
+        assert result["action"] == "unknown"
+    assert not fake.closed_tabs
+
+
+def test_cleanup_refuses_replaced_identity_between_checks(monkeypatch, tmp_path: Path) -> None:
+    from devxkit.herdr import cleanup
+
+    fake = _two_tabs(tmp_path)
+    original = cleanup._inspect
+    count = 0
+
+    def inspect(*args):
+        nonlocal count
+        count += 1
+        result = original(*args)
+        if count == 2:
+            result["target"]["observer_key"] = KEY_B
+        return result
+
+    monkeypatch.setattr(cleanup, "_inspect", inspect)
+    result = plan_observer_cleanup(
+        observer_key=KEY_A, task_complete=True, apply=True, deps=fake.deps()
+    )
+    assert result["action"] == "refused" and not fake.closed_tabs
+
+
+def test_cleanup_post_close_query_failure_reports_unknown(monkeypatch, tmp_path: Path) -> None:
+    from devxkit.herdr import cleanup
+
+    fake = _two_tabs(tmp_path)
+    original = cleanup._pane_list
+
+    def pane_list(*args):
+        if fake.closed_tabs:
+            raise HerdrDistributionError("post-close list unavailable")
+        return original(*args)
+
+    monkeypatch.setattr(cleanup, "_pane_list", pane_list)
+    result = plan_observer_cleanup(
+        observer_key=KEY_A, task_complete=True, apply=True, deps=fake.deps()
+    )
+    assert result["action"] == "unknown"
+    assert len(fake.closed_tabs) == 1

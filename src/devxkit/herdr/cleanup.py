@@ -76,7 +76,7 @@ def plan_observer_cleanup(
         return inspection
     report = inspection
     checks: list[dict[str, Any]] = inspection["checks"]
-    if report["action"] in ("refused", "unsupported"):
+    if report["action"] != "verified":
         return report
 
     if not task_complete:
@@ -108,9 +108,11 @@ def plan_observer_cleanup(
     # Recheck: every verified condition must still hold immediately before the
     # single close mutation; any drift refuses without touching anything.
     recheck = _inspect(prefix, pane_id, observer_key, effective)
-    if recheck["action"] != "verified":
+    if recheck["action"] != "verified" or recheck.get("target") != report.get("target"):
         report["action"] = "refused"
-        report["reason"] = f"state changed before mutation; {recheck.get('reason')}"
+        report["reason"] = (
+            f"state changed before mutation; {recheck.get('reason') or 'observer identity changed'}"
+        )
         report["checks"] = checks + recheck["checks"]
         return report
     target = report["target"]
@@ -119,7 +121,12 @@ def plan_observer_cleanup(
         report["action"] = "refused"
         report["reason"] = "herdr tab close failed; nothing else was touched"
         return report
-    panes_after = _safe_panes_of(prefix, target["workspace_id"], effective)
+    try:
+        panes_after = _pane_list(prefix, target["workspace_id"], effective)
+    except HerdrDistributionError:
+        report["action"] = "unknown"
+        report["reason"] = "close requested; post-close pane state unavailable, re-inspect"
+        return report
     still_present = any(
         isinstance(pane, dict) and pane.get("pane_id") == target["pane_id"] for pane in panes_after
     )
@@ -214,7 +221,7 @@ def _inspect(
     tokens = scoped[0].get("tokens")
     tokens = tokens if isinstance(tokens, dict) else {}
     key = _string(tokens.get(PANE_TOKEN))
-    if key is None:
+    if key is None or not OBSERVER_KEY_RE.fullmatch(key):
         return _refusal(
             checks,
             "refused",
