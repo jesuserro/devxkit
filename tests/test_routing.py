@@ -742,6 +742,22 @@ def test_cli_handoff_unknown_previous_exits_hold(wt, state, proc, tmp_path, monk
         (proc.root / "500" / "stat").chmod(0o600)
 
 
+@pytest.fixture
+def declared_provider_clis(monkeypatch: pytest.MonkeyPatch) -> None:
+    # CI intentionally has no real AI provider executables. Stub only their
+    # discovery, preserving real Git and other native tooling.
+    original_which = shutil.which
+    names = {"codex", "claude", "opencode", "cursor-agent"}
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name, *a, **kw: (
+            "/fixture/bin/" + name if name in names else original_which(name, *a, **kw)
+        ),
+    )
+
+
+@pytest.mark.usefixtures("declared_provider_clis")
 def test_cli_plan_uses_saved_quota_and_reports_null_route(tmp_path, wt) -> None:
     pol = tmp_path / "policy.toml"
     pol.write_text(POLICY_TOML)
@@ -807,15 +823,17 @@ def test_cli_plan_uses_saved_quota_and_reports_null_route(tmp_path, wt) -> None:
 
 
 def test_fixture_subprocess_in_scratch_worktree_claim_and_handoff(wt, state, tmp_path) -> None:
-    """Fixture proof only: renamed ``sleep`` copies stand in for provider executables."""
+    """Fixture proof only: renamed Bash copies stand in for provider executables."""
     procs: list[subprocess.Popen] = []
 
     def spawn(name: str) -> subprocess.Popen:
         directory = tmp_path / f"bin-{name}"
         directory.mkdir()
         exe = directory / name
-        shutil.copy(shutil.which("sleep") or "/bin/sleep", exe)
-        child = subprocess.Popen([str(exe), "60"], cwd=wt)
+        # Unlike GNU coreutils multicall binaries, Bash permits a different
+        # executable basename. The builtin read blocks without child processes.
+        shutil.copy(shutil.which("bash") or "/bin/bash", exe)
+        child = subprocess.Popen([str(exe), "-c", "read -r -t 60 _"], cwd=wt, stdin=subprocess.PIPE)
         procs.append(child)
         return child
 
@@ -1125,6 +1143,7 @@ def saved_inventory(
     path.write_text(json.dumps({"generated_at": stamp, "providers": providers}))
 
 
+@pytest.mark.usefixtures("declared_provider_clis")
 def test_saved_fresh_window_cannot_stay_fresh_after_its_reset_epoch(wt, tmp_path) -> None:
     pol = tmp_path / "policy.toml"
     pol.write_text(POLICY_TOML)
