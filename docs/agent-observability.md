@@ -267,3 +267,23 @@ faked.
   other agents' log formats, and consumer delegation (a WorkstationKit change after
   a published DevXKit release). Live OpenCode verification is optional and
   read-only; do not commit real session ids, paths or transcript text.
+
+## Provider quota inventory (`devxkit agent usage quota`)
+
+Read-only, versioned (`schema_version: 1`), JSON with `--json` and concise text
+otherwise. Per provider it reports four separate facts: `quota` (provider windows),
+`history` (observed tokens), `context` and `estimated_cost`. Nothing is converted
+between them. It never runs a model turn, reads credential stores, scrapes a console,
+calls a paid endpoint or uses an overage/fallback path.
+
+| Provider | Quota source | History | Notes |
+|----------|--------------|---------|-------|
+| Codex | `codex app-server` stdio JSON-RPC: `initialize`, `initialized`, `account/rateLimits/read`; bounded by `--timeout`, child killed on every exit | `.agent-runs` | Allowlisted: `usedPercent`, `windowDurationMins`, `resetsAt`, `limitId`, `planType`, `rateLimitReachedType`, `ordinaryUsageAllowed`. Account ids, credits and reset-credit entries are dropped. Runs from a neutral temporary directory. |
+| Claude | `rate_limit_event` in an explicit `--claude-log` stream-json file (no discovery) | none | Allowlisted: `status`, `resetsAt`, `rateLimitType`, `isUsingOverage`, `overageStatus`. No percentage is documented, so none is shown. Freshness uses the log file mtime. |
+| OpenCode | unknown (Go usage needs an explicit authorized credential; auth stores are never read) | `opencode stats --json --days N`, `.agent-runs` | `cost` is shown only as an estimate reported by OpenCode. |
+| Cursor | unknown (no supported local source) | `.agent-runs` | |
+
+`percent_remaining` is derived only from a valid `usedPercent` (0–100); invalid windows
+are dropped. A window is `stale` when its reset time has passed or the snapshot is older
+than `--stale-after` seconds (default 1800), and `unknown` when it has no valid reset time.
+`context` is `unknown` for all providers: no credential-free source is supported.
