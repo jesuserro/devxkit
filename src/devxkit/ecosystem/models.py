@@ -39,6 +39,16 @@ _SECRET_ASSIGN = re.compile(
     re.IGNORECASE,
 )
 _BEARER = re.compile(r"\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)
+# Bare, well-known credential shapes that appear without any ``key=`` prefix.
+_KNOWN_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}"
+    r"|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{30,}"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    r")(?![A-Za-z0-9])"
+)
+_PRIVATE_PATH = re.compile(r"(?:/home|/Users)/[^/\s:;,'\"]+|/root(?=[/\s:;,'\"]|$)")
 
 
 @dataclass(slots=True)
@@ -53,13 +63,19 @@ class Scrubber:
         raw = str(value).replace("\n", " ").replace("\r", " ")
         raw = _CRED_URL.sub(r"\g<scheme>***@", raw)
         raw = _BEARER.sub("***", raw)
+        raw = _KNOWN_TOKEN.sub("***", raw)
         raw = _SECRET_ASSIGN.sub(lambda m: f"{m.group('key')}=***", raw)
         if not self.include_paths:
             for path, name in sorted(self.repo_paths.items(), key=lambda kv: -len(kv[0])):
                 raw = raw.replace(path, f"<repo:{name}>")
             if self.home:
                 raw = raw.replace(self.home, "~")
+            raw = _PRIVATE_PATH.sub("~", raw)
         return raw if len(raw) <= limit else raw[: limit - 1] + "…"
+
+    def opt(self, value: object, limit: int = MAX_DETAIL) -> str | None:
+        """Scrub an optional untrusted field; ``None`` stays ``None``."""
+        return None if value is None else self.text(value, limit)
 
     def many(self, values: Iterable[object], count: int = 10) -> list[str]:
         return [self.text(v) for v in list(values)[:count]]

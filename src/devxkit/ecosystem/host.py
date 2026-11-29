@@ -45,10 +45,10 @@ def collect_processes(
                 None,
             )
             item: dict[str, Any] = {
-                "agent": proc.agent,
-                "state": proc.state,
-                "mode": proc.mode,
-                "inventory_repo": repo,
+                "agent": scrub.text(proc.agent, 32),
+                "state": scrub.opt(proc.state, 32),
+                "mode": scrub.opt(proc.mode, 32),
+                "inventory_repo": scrub.opt(repo, 64),
             }
             if include_paths:
                 item["pid"] = proc.pid
@@ -70,7 +70,12 @@ def collect_processes(
 
 def _window(raw: Any) -> dict[str, Any]:
     keys = ("name", "percent_remaining", "window_minutes", "resets_at", "freshness")
-    return {k: raw.get(k) for k in keys} if isinstance(raw, dict) else {}
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        k: (v if isinstance(v, int | float | bool | type(None)) else str(v)[:64])
+        for k, v in ((k, raw.get(k)) for k in keys)
+    }
 
 
 def collect_quota(
@@ -93,8 +98,8 @@ def collect_quota(
             quota = entry.get("quota") or {}
             out.append(
                 {
-                    "provider": entry.get("provider"),
-                    "status": quota.get("status", "unknown"),
+                    "provider": scrub.opt(entry.get("provider"), 32),
+                    "status": scrub.text(quota.get("status", "unknown"), 32),
                     "reason": scrub.text(quota["reason"]) if quota.get("reason") else None,
                     "windows": [_window(w) for w in (quota.get("windows") or [])[:MAX_WINDOWS]],
                 }
@@ -120,9 +125,13 @@ def collect_capabilities(scrub: Scrubber, start: Path) -> dict[str, Any]:
         return source(
             "ok",
             {
-                "cli_ready": sorted(c["id"] for c in catalog["cli"] if c["status"] == "ready"),
-                "cli_missing": sorted(c["id"] for c in catalog["cli"] if c["status"] != "ready"),
-                "mcps_declared": sorted(m["id"] for m in catalog["mcps"]),
+                "cli_ready": sorted(
+                    scrub.text(c["id"], 64) for c in catalog["cli"] if c["status"] == "ready"
+                ),
+                "cli_missing": sorted(
+                    scrub.text(c["id"], 64) for c in catalog["cli"] if c["status"] != "ready"
+                ),
+                "mcps_declared": sorted(scrub.text(m["id"], 64) for m in catalog["mcps"]),
                 "skills": len(catalog["skills"]),
                 "skills_scope": "current working directory",
                 "claim": "MCPs are declared, not connected; CLI status is PATH presence only",

@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from devxkit.catalog.discovery import build_catalog
 from devxkit.ci import runner as ci_runner
 from devxkit.ecosystem import host, repo, snapshot
+from devxkit.ecosystem.models import Scrubber
 from devxkit.gitnexus.inventory import InventoryError, load_inventory
 from devxkit.main import app
 from tests.test_ci_runner import IDENT, make_repo
@@ -452,3 +453,252 @@ def test_catalog_lists_the_command_with_its_effects() -> None:
     entries = {c.path: c for c in build_catalog().commands}
     entry = entries["devxkit ecosystem status"]
     assert "READ_ONLY" in entry.effects and "MUTATES_GIT" not in entry.effects
+
+
+# ------------------------- review fixes: strict local CI, VERSION, tasks, scrubbing
+
+
+def _ci_pass(tmp_path: Path, dirs: dict[str, Path]) -> tuple[Path, str, Path]:
+    root, head = make_repo(tmp_path, ["true", "true"])
+    report = ci_runner.run_ci(root, head, evidence_base=dirs["evidence"])
+    assert report.result == "pass"
+    return root, head, report.evidence_dir / "result.json"
+
+
+def _rewrite(path: Path, edit: Any) -> None:
+    payload = json.loads(path.read_text())
+    edit(payload)
+    path.write_text(json.dumps(payload))
+
+
+def test_local_ci_dirty_checkout_is_not_a_current_pass(
+    tmp_path: Path, opts: repo.Options, dirs: dict[str, Path]
+) -> None:
+    root, _head, _ = _ci_pass(tmp_path, dirs)
+    (root / "untracked.txt").write_text("x\n")
+    ci = _src(_build(tmp_path, {"a": root}, opts), "local_ci")
+    assert ci["status"] == "stale"
+    assert ci["data"]["current"] is False and ci["data"]["matches_current_head"] is False
+    assert "result" not in ci["data"] and "steps" not in ci["data"]
+    assert ci["data"]["historical"]["result"] == "pass"
+    assert "worktree_blocked" in ci["detail"]
+
+
+def test_local_ci_tampered_step_subset_is_error_not_pass(
+    tmp_path: Path, opts: repo.Options, dirs: dict[str, Path]
+) -> None:
+    root, _head, result = _ci_pass(tmp_path, dirs)
+    _rewrite(result, lambda p: p.update(steps=p["steps"][:1]))
+    ci = _src(_build(tmp_path, {"a": root}, opts), "local_ci")
+    assert ci["status"] == "error"
+    assert "complete validation contract" in ci["detail"]
+    assert "result" not in (ci["data"] or {})
+
+
+def test_local_ci_wrong_tree_and_config_are_stale(
+    tmp_path: Path, opts: repo.Options, dirs: dict[str, Path]
+) -> None:
+    root, _head, result = _ci_pass(tmp_path, dirs)
+    _rewrite(result, lambda p: p.update(tree="0" * 40, final_tree="0" * 40))
+    ci = _src(_build(tmp_path, {"a": root}, opts), "local_ci")
+    assert ci["status"] == "stale" and "evidence_tree_mismatch" in ci["detail"]
+    assert ci["data"]["current"] is False
+
+
+def test_local_ci_actual_pass_is_current_via_the_event_verifier(
+    tmp_path: Path, opts: repo.Options, dirs: dict[str, Path]
+) -> None:
+    root, head, _ = _ci_pass(tmp_path, dirs)
+    ci = _src(_build(tmp_path, {"a": root}, opts), "local_ci")
+    assert ci["status"] == "ok"
+    data = ci["data"]
+    assert data["current"] is True and data["result"] == "pass" and data["head"] == head
+    assert data["verified_by"] == "events.sources.local_ci_outcome"
+    assert [s["status"] for s in data["steps"]] == ["pass", "pass"]
+
+
+def test_local_ci_detects_checkout_change_during_verification(
+    tmp_path: Path, opts: repo.Options, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _head, _ = _ci_pass(tmp_path, dirs)
+    from devxkit.events import sources as event_sources
+
+    real = event_sources.local_ci_outcome
+
+    def racing(*args: Any, **kwargs: Any) -> Any:
+        out = real(*args, **kwargs)
+        (root / "tracked.txt").write_text("changed mid-read\n")
+        _git(root, "commit", "-q", "-am", "race")
+        return out
+
+    monkeypatch.setattr(event_sources, "local_ci_outcome", racing)
+    ci = _src(_build(tmp_path, {"a": root}, opts), "local_ci")
+    assert ci["status"] == "error" and "retry" in ci["detail"]
+
+
+def test_declared_version_file_precedence_and_malformed(tmp_path: Path, opts: repo.Options) -> None:
+    root, _ = make_repo(tmp_path, ["true"])
+    (root / "VERSION").write_text("v3.4.5\n")
+    data = _src(_build(tmp_path, {"a": root}, opts), "version")["data"]
+    assert data["declared"] == {"version": "3.4.5", "file": "VERSION", "package": None}
+    assert data["installed"]["state"] == "unknown"  # no system generation is inferred
+
+    (root / "package.json").write_text('{"name": "pk", "version": "9.9.9"}')
+    data = _src(_build(tmp_path, {"a": root}, opts), "version")["data"]
+    assert data["declared"]["file"] == "package.json"  # manifest beats VERSION
+    (root / "package.json").unlink()
+
+    for bad in ("1.2.3\nextra\n", "latest\n", "x" * 400, "1.2.3 # token=abc\n", "\xff\xfe"):
+        (root / "VERSION").write_bytes(bad.encode("latin-1"))
+        ver = _src(_build(tmp_path, {"a": root}, opts), "version")
+        assert ver["status"] == "unknown" and ver["data"]["declared"] is None
+        assert "VERSION" in ver["detail"] and "abc" not in ver["detail"]
+
+
+def _issue(number: int, blocked_by: int = 0, state: str = "open", title: str = "t") -> dict:
+    return {
+        "number": number,
+        "title": title,
+        "state": state,
+        "html_url": f"https://github.com/acme/widget/issues/{number}",
+        "labels": [],
+        "updated_at": "2026-01-01T00:00:00Z",
+        "issue_dependencies_summary": {"total_blocked_by": blocked_by},
+    }
+
+
+def _task_fetch(issues: list[dict], edges: dict[int, list[int]]) -> Any:
+    def fetch(path: str, _params: dict[str, str]) -> Any:
+        if path.endswith("/issues"):
+            return [issues]
+        number = int(path.split("/issues/")[1].split("/")[0])
+        return [
+            [
+                {
+                    "number": n,
+                    "state": next(i["state"] for i in issues if i["number"] == n),
+                    "repository_url": "https://api.github.com/repos/acme/widget",
+                }
+                for n in edges[number]
+            ]
+        ]
+
+    return fetch
+
+
+def _tasks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fetch: Any, **opt: Any
+) -> dict[str, Any]:
+    from devxkit.tasks import github_source as gs
+
+    root, _ = make_repo(tmp_path, ["true"])
+    _git(root, "remote", "add", "origin", "https://github.com/acme/widget.git")
+    monkeypatch.setattr(gs, "gh_fetcher", lambda _t: fetch)
+    options = repo.Options(network=True, evidence_dir=tmp_path / "e", **opt)
+    return _src(_build(tmp_path, {"a": root}, options), "tasks")
+
+
+def test_tasks_use_native_classifier_waves_and_sanitized_titles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issues = [
+        _issue(1, title="first token=abc123 " + "z" * 200),
+        _issue(2, blocked_by=1),
+        _issue(3, blocked_by=1),
+        _issue(4, state="closed"),
+    ]
+    out = _tasks(tmp_path, monkeypatch, _task_fetch(issues, {2: [1], 3: [2]}))
+    data = out["data"]
+    assert out["status"] == "ok" and data["graph_complete"] is True
+    assert data["counts"] == {"ready": 1, "blocked": 2, "unknown": 0, "closed": 1}
+    assert [[t["ref"] for t in w["tasks"]] for w in data["waves"]] == [
+        ["acme/widget#1"],
+        ["acme/widget#2"],
+        ["acme/widget#3"],
+    ]
+    title = data["waves"][0]["tasks"][0]["title"]
+    assert "abc123" not in title and len(title) <= 80
+
+
+def test_tasks_incomplete_graph_never_reports_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from devxkit.tasks import github_source as gs
+
+    issues = [_issue(1), _issue(2, blocked_by=1)]
+
+    def failing(path: str, params: dict[str, str]) -> Any:
+        if "/dependencies/" in path:
+            raise gs.TaskSourceError("boom")
+        return _task_fetch(issues, {})(path, params)
+
+    out = _tasks(tmp_path, monkeypatch, failing)
+    data = out["data"]
+    assert out["status"] == "unknown" and data["graph_complete"] is False
+    assert data["counts"]["ready"] == 0 and data["unverified_ready"] == 1
+    assert data["waves"] == [] and data["problems"] == {"dependencies_unavailable": 1}
+
+
+def test_tasks_truncation_is_explicit_and_not_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(repo, "MAX_PLAN_ISSUES", 2)
+    out = _tasks(tmp_path, monkeypatch, _task_fetch([_issue(i) for i in (1, 2, 3)], {}))
+    assert out["data"]["truncated"] is True and out["data"]["graph_complete"] is False
+    assert out["data"]["counts"]["ready"] == 0 and out["status"] == "unknown"
+
+
+def test_untrusted_fields_are_scrubbed_including_bare_tokens(
+    tmp_path: Path, opts: repo.Options
+) -> None:
+    ghp = "ghp_" + "A1b2C3d4E5" * 3
+    pat = "github_pat_" + "x1Y2z3" * 6
+    root, _ = make_repo(tmp_path, ["true"])
+    (root / ".project.toml").write_text(
+        f'[project]\nname = "n {ghp} /home/someone/priv"\n'
+        '[devxkit.agent.validation]\ncommands = ["true"]\n'
+    )
+    _git(root, "commit", "-q", "-am", "name")
+    _git(root, "checkout", "-q", "-b", f"feat-{pat}")
+    (root / "VERSION").write_text("1.0.0\n")
+    text = json.dumps(_build(tmp_path, {"a": root}, opts))
+    for leaked in (ghp, pat, "/home/someone"):
+        assert leaked not in text
+
+    scrub = Scrubber(home="/home/jesus")
+    for raw in (
+        "sk-ant-" + "a" * 30,
+        "AKIA" + "ABCDEFGHIJKLMNOP",
+        "xoxb-1234567890-abcdefghij",
+        "eyJhbGciOiJI.eyJzdWIiOiIx.abcdefghijk",
+        "see /Users/bob/code and /root/x",
+    ):
+        out = scrub.text(raw)
+        assert out != raw and "bob" not in out and "/root/" not in out
+    assert Scrubber(include_paths=True).text("/home/zed/x") == "/home/zed/x"
+
+
+def test_toolchain_versions_come_from_status_rows_without_new_tool_calls(
+    tmp_path: Path, opts: repo.Options, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from devxkit.tools import status as tools_status
+
+    rows = (
+        tools_status.ToolRow("ruff", "uv", ">=0.5", "0.5.1", "0.5.1", "OK"),
+        tools_status.ToolRow("ty", "uv", None, "0.1", None, "MISSING"),
+    )
+    monkeypatch.setattr(
+        "devxkit.tools.status.build_toolchain_status",
+        lambda *_a, **_k: tools_status.ToolchainStatusReport(Path(), rows),
+    )
+    root, _ = make_repo(tmp_path, ["true"])
+    data = _src(_build(tmp_path, {"a": root}, opts), "toolchain")["data"]
+    assert data["versions"][0] == {
+        "name": "ruff",
+        "owner": "uv",
+        "declared": ">=0.5",
+        "locked": "0.5.1",
+        "effective": "0.5.1",
+        "status": "OK",
+    }
+    assert data["attention"] == [{"name": "ty", "status": "MISSING"}]
