@@ -279,7 +279,7 @@ calls a paid endpoint or uses an overage/fallback path.
 | Provider | Quota source | History | Notes |
 |----------|--------------|---------|-------|
 | Codex | `codex app-server` stdio JSON-RPC: `initialize`, `initialized`, `account/rateLimits/read`; bounded by `--timeout`, child killed on every exit | `.agent-runs` | Allowlisted: `usedPercent`, `windowDurationMins`, `resetsAt`, `limitId`, `planType`, `rateLimitReachedType`, `ordinaryUsageAllowed`. Account ids, credits and reset-credit entries are dropped. Runs from a neutral temporary directory. |
-| Claude | `rate_limit_event` in an explicit `--claude-log` stream-json file (no discovery) | none | Allowlisted: `status`, `resetsAt`, `rateLimitType`, `isUsingOverage`, `overageStatus`. No percentage is documented, so none is shown. Freshness uses the log file mtime. |
+| Claude | `rate_limit_event` in an explicit `--claude-log` stream-json file (no discovery) | none | Allowlisted: `status`, `resetsAt`, `rateLimitType`, `isUsingOverage`, `overageStatus`. No percentage is documented, so none is shown. Log mtime is only a stale upper bound, not an event timestamp; freshness is otherwise unknown. |
 | OpenCode | unknown (Go usage needs an explicit authorized credential; auth stores are never read) | `opencode stats --json --days N`, `.agent-runs` | `cost` is shown only as an estimate reported by OpenCode. |
 | Cursor | unknown (no supported local source) | `.agent-runs` | |
 

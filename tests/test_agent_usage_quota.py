@@ -172,7 +172,9 @@ def test_claude_log_allowlist_and_stale(tmp_path: Path) -> None:
     text = json.dumps(quota)
     assert quota["status"] == "available"
     assert quota["windows"][0]["name"] == "five_hour"
-    assert quota["windows"][0]["freshness"] == "fresh"
+    assert quota["windows"][0]["freshness"] == "unknown"
+    assert quota["observed_at"] is None
+    assert quota["log_modified_at"] is not None
     assert quota["windows"][0]["is_using_overage"] is False
     assert "SECRET" not in text and "secret@" not in text
     assert "used_percent" not in text  # never guessed

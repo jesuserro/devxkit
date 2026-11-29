@@ -315,8 +315,10 @@ def probe_claude_log(
         if resets is not None and 0 < resets <= _MAX_EPOCH:
             entry["resets_at"] = _iso(resets)
             entry["resets_at_epoch"] = resets
+            # A stream-json event has no event timestamp. File mtime may
+            # reflect unrelated later output, so it cannot establish freshness.
             entry["freshness"] = (
-                "stale" if resets <= now or now - observed > stale_after else "fresh"
+                "stale" if resets <= now or now - observed > stale_after else "unknown"
             )
         elif now - observed > stale_after:
             entry["freshness"] = "stale"
@@ -324,9 +326,10 @@ def probe_claude_log(
     return {
         "status": "available",
         "source": source,
-        "observed_at": _iso(observed),
+        "observed_at": None,
+        "log_modified_at": _iso(observed),
         "windows": windows,
-        "note": "status only; the event carries no documented used/remaining percent",
+        "note": "status only; event timestamp and documented used/remaining percent unavailable",
     }
 
 
