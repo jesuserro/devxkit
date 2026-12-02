@@ -73,7 +73,11 @@ stop event or a log end is not proof of stopping or of success.
   exact HEAD; never deselect tests to create a pass.
 - Publish by ordinary PR when authorized. CI binds to the exact PR HEAD SHA and
   base; any push or rebase invalidates earlier evidence. Missing, pending or
-  skipped required checks are not PASS.
+  skipped required checks are not PASS. `devxkit delivery gate --pr N`
+  renders this exactly: required contexts at the exact head, the merged-tree
+  sentinel at the exact merge commit, release readiness with `--release`,
+  bounded read-only polling with `--wait`, HOLD on any ambiguous evidence; a
+  selective local PASS never satisfies the full or hosted gate.
 - When the user authorized it, merge automatically after exact-SHA CI is green
   and the diff matches scope; otherwise stop at the PR. Verify the merged main
   commit and its sentinel CI. Merge creates a new integrated tree that no PR

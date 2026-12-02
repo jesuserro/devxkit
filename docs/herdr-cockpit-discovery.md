@@ -175,6 +175,44 @@ claims, legacy v1.1 reuse first, unsupported tab APIs, standalone directories
 and identical session-prefix labels kept distinct by their deterministic key.
 
 
+## Issue #42 follow-up: identity loss, explicit repair, legacy retirement
+
+Recorded root cause of the #41 owned-observer cleanup refusal: Herdr's native
+display tokens do not survive a server restart or session restoration, while
+labels do. Observation kept working through its exact-pane-cwd fallback, but
+ownership-verified operations stayed fail-closed — with the workspace family
+token missing, cleanup refused `the workspace is not token-verified`. The
+operator's recorded cause of that specific token loss was never verified;
+unknown stays unknown, never pass. The conservative recovery is explicit, not
+automatic:
+
+- `devxkit herdr cockpit repair --workspace ID [--expect-cwd PATH] [--apply]`
+  re-attaches one missing family token only after independent proof: every
+  readable pane cwd resolved through the canonical Git common dir into one
+  family, at least one native `devxkit_observer` token, and a matching label
+  shape. A purely human workspace never acquires a token (it would let later
+  syncs claim that space); token conflicts, ambiguity and missing Git proof
+  are refused (HOLD). After repair the same cleanup dry-run verifies, and
+  later syncs reuse the one canonical workspace without duplicates.
+- `devxkit herdr cockpit retire --legacy-workspace ID --verified-complete
+  [--apply]` retires one provably completed legacy v1.1 observer workspace:
+  single tab, single pane, native observer token equal to the label key, idle
+  shell, director completion authorization. Unknown token ownership, busy
+  panes, second tabs, human and family workspaces are HOLD — reported and
+  never a deletion target.
+
+Isolated live proof (`tests/standalone/herdr_repair_check.sh`, real Herdr
+0.9.5 on a private socket with temporary HOME/XDG state, empty plugin
+registry verified first): the #41 evidence state was reproduced exactly (a
+family workspace missing its token while its pane kept the observer token);
+cleanup refused fail-closed with the repair hint; repair dry-run wrote
+nothing and apply re-attached the token; the same cleanup dry-run then
+verified; an observe sync reused the single canonical workspace; a human
+workspace was refused; a completed legacy workspace was retired dry-run-first
+(closing its only tab removed it) while an unknown-token legacy workspace
+stayed HOLD with its tab intact. Unit fixtures cover every refusal branch
+and the one-workspace/new-tab-per-worker invariant.
+
 ## WSK handoff (not edited here)
 
 None required for these slices. Optionally, after a DevXKit release is pinned, WSK

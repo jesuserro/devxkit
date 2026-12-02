@@ -28,6 +28,12 @@ explicitly reported fallback when the hook failed or the provider is
 unsupported (for example Cursor). `observe --cwd EXACT_WORKTREE` without an id
 covers the proven live Codex process case.
 
+Layout invariant: **one canonical workspace per repository family, and every
+launched worker gets its own new tab in it** — tabs are keyed by the
+deterministic (agent, session-key) identity, so a second worker never reuses
+or interrupts the first worker's tab, and a repeat of the same binding reuses
+the same tab instead of duplicating it.
+
 ## Rules
 - One bounded observer per task, normally 3600 seconds (the default and
   maximum). Repeat the same command after expiry to reuse the verified idle
@@ -49,10 +55,29 @@ legacy `DXK observe …` workspaces. Existing tabs without verified ownership
 
 ## Lifecycle at the final gate
 Close observers only after task closure is verified (exit evidence, native
-gate, exact-head CI, merge/closure as applicable): list with `cockpit panes`,
-then `cockpit cleanup --pane ID|--key KEY --verified-complete` (dry-run), review,
-repeat with `--apply`. Cleanup closes one owned, idle observer tab, never a
-real agent, human terminal, the last tab of a workspace or the server, and
-leaves native logs, checkpoints and CI evidence alone. Legacy, busy or
-unverified observers are reported, never closed; handle them manually only
-after verifying them. A timeout or observer exit is never completion evidence.
+gate, exact-head CI, merge/closure as applicable). The verified procedure:
+
+1. `cockpit panes` — list live panes; record workspace/tab/pane ids.
+2. `cockpit cleanup --pane ID|--key KEY --verified-complete` (dry-run),
+   review the checks, repeat with `--apply`. Cleanup closes one owned, idle
+   observer tab, never a real agent, human terminal, the last tab of a
+   workspace or the server, and leaves native logs, checkpoints and CI
+   evidence alone.
+3. If the dry-run refuses `the workspace is not token-verified` (Herdr
+   drops display tokens on server restart/session restoration while labels
+   survive), recover the canonical identity explicitly:
+   `cockpit repair --workspace ID [--expect-cwd CANONICAL_CHECKOUT]`
+   (dry-run first, then `--apply`). Repair re-attaches the family token only
+   after independent proof: every pane cwd resolved through the Git common
+   dir into one family, at least one native observer token, and a matching
+   label shape; a purely human workspace never acquires a token. Then re-run
+   the cleanup dry-run, which now verifies.
+4. Legacy v1.1 `DXK observe …` duplicate workspaces are never touched by
+   cleanup. After verified completion, retire one explicitly:
+   `cockpit retire --legacy-workspace ID --verified-complete` (dry-run,
+   review, `--apply`). A lost pane token, a busy pane, a second tab or
+   anything unproven stays **HOLD** — reported, never a deletion target.
+
+A timeout or observer exit is never completion evidence. Unknown ownership
+is always HOLD, never a deletion target; keep this bounded and never weaken
+the ownership checks to make cleanup pass.

@@ -30,6 +30,8 @@ from .observe import (
 )
 from .panes import collect_panes
 from .reconcile import plan_reconcile
+from .repair import plan_workspace_repair
+from .retire import plan_legacy_retirement
 from .session import (
     AmbiguousSessionError,
     SessionProbe,
@@ -423,6 +425,151 @@ def cleanup_command(
         if payload.get("note"):
             typer.echo(payload["note"])
     if payload["action"] not in ("would_close", "closed"):
+        raise typer.Exit(code=3)
+
+
+@cockpit_app.command("repair")
+def repair_command(
+    session: Annotated[str | None, typer.Option("--session", help=SESSION_HELP)] = None,
+    workspace: Annotated[
+        str | None,
+        typer.Option("--workspace", help="Exact workspace id whose family token is missing."),
+    ] = None,
+    expect_cwd: Annotated[
+        str | None,
+        typer.Option(
+            "--expect-cwd",
+            help="Optional canonical checkout to cross-check against the pane-proven family.",
+        ),
+    ] = None,
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Re-attach the token after re-verifying (default: dry-run plan only).",
+        ),
+    ] = False,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Plan (dry-run) or re-attach one lost family workspace token.
+
+    Repair is conservative: the family must be proven by independent Git
+    evidence (every pane cwd resolved through the Git common dir, all in
+    agreement, at least one resolvable), a token mismatch is refused, and
+    unknown ownership stays HOLD. A repaired token unblocks cleanup's
+    token-verified ownership checks. No tab, pane, process or server state
+    moves; native logs are untouched.
+    """
+    try:
+        selection, probe, config = _cockpit_selection(session)
+        payload = plan_workspace_repair(
+            workspace_id=workspace,
+            expect_cwd=expect_cwd,
+            apply=apply,
+            session=selection.name,
+            aliases=config.aliases,
+            selection=selection,
+        )
+    except AmbiguousSessionError as exc:
+        typer.echo(f"AMBIGUOUS: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except HerdrDistributionError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    payload["session"] = _session_payload(selection, probe)
+    if json_output:
+        typer.echo(json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True))
+    else:
+        if payload["server"] != "running":
+            typer.echo("Herdr server: not running")
+            typer.echo(f"Next: {start_server_hint(selection)}")
+            raise typer.Exit(code=3)
+        typer.echo(f"Workspace: {payload.get('workspace_id')}")
+        for check in payload.get("checks", []):
+            typer.echo(f"check {check['result']}: {check['name']} — {check['detail']}")
+        typer.echo(f"Action: {payload['action']}")
+        if payload.get("reason"):
+            typer.echo(f"Reason: {payload['reason']}")
+        if payload.get("note"):
+            typer.echo(payload["note"])
+    if payload["action"] not in ("would_repair", "repaired", "current"):
+        raise typer.Exit(code=3)
+
+
+@cockpit_app.command("retire")
+def retire_command(
+    session: Annotated[str | None, typer.Option("--session", help=SESSION_HELP)] = None,
+    legacy_workspace: Annotated[
+        str | None,
+        typer.Option(
+            "--legacy-workspace",
+            help="Exact id of one legacy 'DXK observe …' workspace to retire.",
+        ),
+    ] = None,
+    task_complete: Annotated[
+        bool,
+        typer.Option(
+            "--verified-complete",
+            help="Director asserts the task is verified complete (exit evidence, native "
+            "gate, exact-head CI when applicable). Required for --apply.",
+        ),
+    ] = False,
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Close the one verified completed legacy observer after rechecking "
+            "(default: dry-run plan only).",
+        ),
+    ] = False,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Plan (dry-run) or retire one provably completed legacy observer workspace.
+
+    Only a legacy single-tab, single-pane ``DXK observe`` workspace whose pane
+    carries the native observer token matching the label key, with an idle
+    shell and explicit director completion authorization, is retired. Unknown
+    ownership, busy panes, human or family workspaces are HOLD — reported and
+    refused, never deleted. Native logs, checkpoints and CI evidence are
+    outside Herdr and untouched.
+    """
+    try:
+        selection, probe, _config = _cockpit_selection(session)
+        payload = plan_legacy_retirement(
+            workspace_id=legacy_workspace,
+            apply=apply,
+            task_complete=task_complete,
+            session=selection.name,
+            selection=selection,
+        )
+    except AmbiguousSessionError as exc:
+        typer.echo(f"AMBIGUOUS: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except HerdrDistributionError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    payload["session"] = _session_payload(selection, probe)
+    if json_output:
+        typer.echo(json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True))
+    else:
+        if payload["server"] != "running":
+            typer.echo("Herdr server: not running")
+            typer.echo(f"Next: {start_server_hint(selection)}")
+            raise typer.Exit(code=3)
+        target = payload.get("target")
+        if target:
+            typer.echo(
+                f"Target: workspace={target['workspace_id']} tab={target['tab_id']} "
+                f"pane={target['pane_id']} key={target.get('observer_key')}"
+            )
+        for check in payload.get("checks", []):
+            typer.echo(f"check {check['result']}: {check['name']} — {check['detail']}")
+        typer.echo(f"Action: {payload['action']}")
+        if payload.get("reason"):
+            typer.echo(f"Reason: {payload['reason']}")
+        if payload.get("note"):
+            typer.echo(payload["note"])
+    if payload["action"] not in ("would_retire", "retired"):
         raise typer.Exit(code=3)
 
 
