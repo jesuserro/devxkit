@@ -167,6 +167,44 @@ validate 347 s and Nix 402 s (parallel).
   could execute code on the host). No runner is registered and no workflow is
   changed; hosted required checks remain mandatory.
 
+## Measured baseline (v1.10)
+
+Exact-head full-gate run of the committed five-command contract at the v1.10
+implementation commit `3dfc32bedf41` (receipt
+`20261202T190543Z-3dfc32bedf41-33daaf`, private evidence, this maintainer
+workstation, warm uv/pytest caches, sequential single run):
+
+| Step | Command | Measured |
+|---|---|---|
+| 1 | `uv lock --check` | 0.008 s |
+| 2 | `uv run --locked ruff format --check .` | 0.032 s |
+| 3 | `uv run --locked ruff check .` | 0.032 s |
+| 4 | `uv run --locked ty check` | 0.215 s |
+| 5 | `uv run --locked pytest` | 161.427 s |
+| | **full gate total** | **161.834 s** |
+
+Representative selective subsets of the committed contract, derived from those
+measured step timings (same tree, same warm caches, sequential):
+
+- `docs-and-release-notes` rule → command 1 only: ~0.03 s of command time
+  (vs ~161.8 s full) — this is the rule that carries almost all of the
+  selective economy, because the full-gate cost is ~99.5% pytest.
+- `tests-only` rule → commands 1, 2, 3, 5: ~161.5 s — it skips only
+  `ty check` (0.215 s here, because `ty` checks `src/` only); its value is
+  contract simplicity and the *guarantee* that a src-affecting command is
+  never skipped for a tests-only diff, not a large timing win in this
+  repository.
+
+Limits of these numbers: one workstation, one sequential run per
+measurement, warm caches (a cold first run pays uv sync and pytest
+collection), and no hosted-runner hardware parity (see the historical hosted
+comparison in the section above). A selective run requested for this
+repository's v1.10 branch itself fell back to the full gate — the diff
+touches `.project.toml`, `pyproject.toml` and `uv.lock` — which is the
+fail-closed behavior working as designed, recorded by
+`devxkit ci plan --selective --base <main-sha>` as
+`forced_full_path`.
+
 ## Limitations
 
 - Linux/POSIX process-group semantics; Windows is unsupported.
