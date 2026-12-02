@@ -199,8 +199,10 @@ def _inspect(
         report = _refusal(
             checks,
             "unsupported",
-            "legacy v1.1 single-session observer workspace; not supported by cleanup — "
-            "close it manually only after verifying it is an expired DevXKit observer",
+            "legacy v1.1 single-session observer workspace; cleanup closes only family "
+            "tabs — retire the whole legacy workspace with `devxkit herdr cockpit "
+            "retire` after verified completion, or close it manually after verifying it "
+            "is an expired DevXKit observer",
         )
         report["target"] = {
             "workspace_id": workspace_id,
@@ -242,7 +244,10 @@ def _inspect(
             checks,
             "refused",
             "the workspace is not token-verified as the observer pane's canonical "
-            "repository family; unverified, never closed",
+            "repository family (family display tokens do not survive a Herdr server "
+            "restart or session restoration); unverified, never closed — after "
+            "independent Git proof, `devxkit herdr cockpit repair` can re-attach the "
+            "missing token, then re-run this cleanup",
         )
     # A deleted historic worktree cannot resolve a family; the exact observer
     # token plus the workspace family token remain the verified identity.

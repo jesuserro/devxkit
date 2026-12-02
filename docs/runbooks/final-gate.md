@@ -15,7 +15,11 @@ Current workflow for the public DevXKit release. Applies to a task authorized fo
    automatically; no comment, callback, delivery marker or manual dispatch.
 3. Verify current PR HEAD, base and all applicable jobs, including wheel smoke.
    Missing or skipped required jobs are not PASS. Do not merge a changed HEAD
-   using stale evidence. Use `gh pr view`, `gh pr checks` and `gh run view`.
+   using stale evidence. Use `gh pr view`, `gh pr checks` and `gh run view`, or
+   the bounded read-only `devxkit delivery gate --pr N [--release] [--wait]`
+   which binds required contexts to the exact `headRefOid`, verifies the
+   merged-tree sentinel at the exact merge commit, surfaces local receipts as
+   context only, and HOLDs on any ambiguous evidence (PASS exits 0, HOLD 1).
 4. Merge after green CI when authorized. Verify the exact merged main sentinel.
 5. Publish the intended version/tag/release only when required. Recheck release
    identity and sync main; do not activate workstation tooling as a side effect.

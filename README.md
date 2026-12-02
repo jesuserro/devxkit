@@ -60,6 +60,7 @@ devxkit agent capabilities --json
 devxkit agent status --diagnose
 devxkit knowledge sources
 devxkit delivery status
+devxkit delivery gate --pr 43
 devxkit skills list
 devxkit tools status
 devxkit catalog text
@@ -137,6 +138,12 @@ bytes without changing the workstation catalog.
 - `devxkit delivery status` — exact-HEAD validation/CI/release readiness with
   explicit `ready` / `not_ready` / `unknown`; static config never implies
   executed local tests; network contact is opt-in via `--ci`.
+- `devxkit delivery gate` — read-only exact-identity hosted-gate evidence:
+  required checks bound to the exact PR HEAD, the merged-tree sentinel bound
+  to the exact merge commit, optional release readiness, bounded `--wait`
+  polling, and HOLD on any ambiguous evidence. Local CI receipts (including
+  selective ones) are context only and never satisfy a hosted check
+  ([details](docs/hosted-gates.md)).
 - `devxkit task list|plan` — read-only GitHub-backed task inventory, native
   dependency DAG and ready/blocked/unknown states
   ([details](docs/task-engine.md)).

@@ -150,6 +150,65 @@ everything before the single close. Unknown, busy, unverified and legacy
 targets are refused. Logs, checkpoints and CI evidence are outside Herdr and
 untouched.
 
+### Identity loss after a restart, and explicit repair
+
+Herdr's native display tokens (`devxkit_family` on workspaces,
+`devxkit_observer` on panes) do not survive a server restart or session
+restoration, while labels do. Observation keeps working through the
+exact-pane-cwd fallback, but ownership-verified operations stay fail-closed:
+with the workspace family token missing, a cleanup dry-run refuses with
+`the workspace is not token-verified` — this is exactly the refusal an
+owned-observer cleanup hit after a session restoration (the recorded cause of
+that specific token loss was never verified; unknown is treated as unknown,
+never as pass).
+
+`devxkit herdr cockpit repair --workspace ID [--expect-cwd PATH] [--apply]`
+re-attaches the one missing family token, conservatively. Repair proceeds
+only with **independent evidence**, never the label alone:
+
+- every readable pane cwd is resolved through the canonical Git common dir,
+  all resolvable panes must agree on one family, and at least one must
+  resolve (unresolvable historic panes are tolerated only with a native
+  observer token);
+- at least one pane carries a native `devxkit_observer` token, so a purely
+  human workspace can never acquire a family token (a token would let later
+  syncs claim that space as the family workspace);
+- the workspace label still matches one of that family's known label shapes
+  (generic or configured alias) — supporting consistency, never identity;
+- `--expect-cwd`, when given, must resolve to the same family.
+
+A workspace that already carries a different family token is refused, and
+anything ambiguous or unproven is refused (HOLD), never guessed. Dry-run is
+the default; `--apply` re-verifies every condition immediately before the
+single `workspace report-metadata` call and verifies the token afterwards.
+After a repair, the same cleanup dry-run verifies again and later syncs reuse
+the one canonical workspace without duplicates. No tab, pane, process or
+server state moves, and native logs are untouched.
+
+### Retiring a provably completed legacy observer workspace
+
+A legacy v1.1 observer workspace (label `DXK observe <agent> <key16>`) keeps
+working forever; after its task is verified complete, the operator may retire
+the duplicate space explicitly:
+
+```bash
+devxkit herdr cockpit retire --legacy-workspace ID --verified-complete [--apply]
+```
+
+Retirement closes exactly one legacy workspace — the single tab whose one
+pane carries the native observer token matching the label key, with an idle
+shell and the director's `--verified-complete` assertion. Closing the only tab
+retires the observer-only workspace; the report records whether Herdr removed
+it outright. A lost pane token, a busy pane, a second tab, a human or family
+workspace, or anything unreadable is **HOLD**: reported and refused, never a
+deletion target. Family workspaces, active/unknown/human panes and native
+logs are never touched. Dry-run is the default and `--apply` re-checks
+everything before the single `tab close`.
+
+The isolated live proof of both lifecycles on a real Herdr 0.9.5 (private
+socket, temporary HOME/XDG state) is
+`tests/standalone/herdr_repair_check.sh`.
+
 `observe` never starts a Herdr server. Closing/detaching its ordinary observer
 pane stops only the bounded tail; it has no PTY, ownership, signal, input, or
 cancellation relationship with the external worker. The pane shows only the
