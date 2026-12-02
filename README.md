@@ -141,8 +141,11 @@ bytes without changing the workstation catalog.
   dependency DAG and ready/blocked/unknown states
   ([details](docs/task-engine.md)).
 - `devxkit ci plan|run|status` — exact-revision local validation of the committed
-  project contract with private evidence; a local PASS is never a hosted check
-  ([details](docs/local-ci.md)).
+  project contract with private evidence; a local PASS is never a hosted check.
+  Opt-in `--selective --base <sha>` runs only the commands the committed
+  impact contract selects, with fail-closed full fallback and `mode`-marked
+  evidence that never counts as a full PASS
+  ([details](docs/local-ci.md), [hosted design](docs/hosted-gates.md)).
 - `devxkit event poll|run-once|status` — bounded durable event ledger over
   existing native sources (hosted CI runs, task readiness, local CI evidence,
   worker receipts) with deterministic event IDs, private SQLite checkpoints and

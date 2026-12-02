@@ -28,6 +28,26 @@ Behavior change in DevXKit itself: packaged `mcp-status`, `mcp-dedupe` and
 the installed asset directory, so `refresh-pending` failed outside a Dotfiles
 override. The override keeps its old working directory.
 
+## v1.10.0 additive compatibility
+
+- `devxkit ci plan|run` gain the opt-in `--selective --base <full-sha>` pair.
+  Plain runs are unchanged: same commands, same refusal rules, same evidence
+  shape plus an additive `mode: "full"`. A selective request without a
+  committed `[devxkit.agent.validation.selective]` contract, or with a
+  malformed one, refuses (exit 2) and never breaks a plain full run.
+- Local CI evidence gains the additive fields `mode`
+  (`full`|`selective`; absent means a legacy full run) and, when requested,
+  `selection`. `devxkit ci status` exits 0 only for a full-gate PASS; a
+  selective PASS exits 1. `devxkit workers` judges a `mode: "selective"`
+  receipt as `unknown`, never PASS.
+- Local CI and worker-transport child environments additionally drop
+  conventional credential-bearing connection-string *names* (`DATABASE_URL`,
+  `*_DSN`, `*_DB_URL`, `*_DATABASE_URL`, `*_CONNECTION_STRING`, documented
+  provider connection variables). Values are never inspected or printed; the
+  rule is documented name-based defense-in-depth, not a completeness claim.
+  Projects needing connection configuration inside a gate command load a
+  project-local dotenv in the committed command itself.
+
 ## Consumer delegation (WorkstationKit, after publication)
 
 ```sh

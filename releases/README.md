@@ -10,8 +10,10 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
-[DevXKit v1.9.1](v1.9.1-candidate.md) is the current release candidate in the
+[DevXKit v1.10.0](v1.10.0-candidate.md) is the current release candidate in the
 source tree; its note does not claim publication, CI, or consumer activation.
+[DevXKit v1.9.1](v1.9.1-candidate.md) is the preceding Herdr-canonical-cockpit
+candidate note.
 [DevXKit v1.9.0](v1.9.0-candidate.md) is the preceding distributed-workers candidate note.
 [DevXKit v1.8.0](v1.8.0-candidate.md) is the preceding control-center candidate note.
 [DevXKit v1.7.0](v1.7.0-candidate.md) is the preceding ecosystem-intelligence candidate note.

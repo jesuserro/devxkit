@@ -5,7 +5,12 @@ Current workflow for the public DevXKit release. Applies to a task authorized fo
 1. Review the exact implementation HEAD and diff; resolve failures (do not
    deselect tests to manufacture PASS). Run the repository canonical commands
    (optionally via `devxkit ci run --expected-head <sha>`; its local evidence
-   never substitutes for the hosted checks in step 3).
+   never substitutes for the hosted checks in step 3). Selective local runs
+   (`--selective --base <sha>`) are iteration economy only: a selective PASS
+   (`mode: "selective"`) is never full-gate evidence and never a merge input —
+   the full canonical commands remain the local gate. The reusable hosted
+   design and its trust boundaries are documented in
+   [hosted gates](../hosted-gates.md).
 2. Push the reviewed branch and open an ordinary PR. GitHub Actions starts
    automatically; no comment, callback, delivery marker or manual dispatch.
 3. Verify current PR HEAD, base and all applicable jobs, including wheel smoke.

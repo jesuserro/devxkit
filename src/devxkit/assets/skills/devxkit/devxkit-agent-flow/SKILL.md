@@ -105,6 +105,11 @@ Record actual commands, exit codes, skips and unavailable dependencies. A missin
 tool or external service is unverified evidence, never a pass. Do not install or
 reconfigure global runtime to make a check green without task authorization.
 
+A selective local CI run — `devxkit ci run --selective --base <sha>`, where the
+project commits an impact contract — is iteration economy only. Its evidence is
+marked `mode: "selective"`, fail-closed to the full gate on any ambiguity, and
+never substitutes for the full gate or hosted checks in the handoff.
+
 For an explicitly prepared DevXKit slice, fill its `pr-body.md` and use
 `devxkit agent validate <issue>` as the canonical configured gate; do not first run
 the same full commands manually. That command may write closure artifacts when

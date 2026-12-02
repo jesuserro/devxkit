@@ -21,3 +21,19 @@ commands = [
   "uv run --locked ty check",
   "uv run --locked pytest",
 ]
+
+# Opt-in selective-validation impact contract (`devxkit ci run --selective
+# --base <sha>`). Rules select 1-based command indices for changed paths in
+# the base..head diff. Fail-closed: any path no rule matches, and any change
+# to .project.toml, pyproject.toml, uv.lock or .github/** always runs the full
+# gate; a selective PASS is recorded as mode "selective", never a full PASS.
+[[devxkit.agent.validation.selective.impact]]
+name = "docs-and-release-notes"
+paths = ["docs/**", "releases/**", "*.md", "LICENSE", "NOTICE"]
+run = [1]
+
+[[devxkit.agent.validation.selective.impact]]
+name = "tests-only"
+# ty checks src/ only; a tests-only diff cannot change its result.
+paths = ["tests/**"]
+run = [1, 2, 3, 5]

@@ -225,6 +225,58 @@ def test_child_environment_scrubs_credentials_and_json_never_contains_them(
     assert "super-secret-value-123" not in (report.evidence_dir / "step-01.log").read_text()
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("DATABASE_URL", True),
+        ("database_url", True),
+        ("POSTGRES_DSN", True),
+        ("SENTRY_DSN", True),
+        ("SHARED_DB_URL", True),
+        ("APP_DATABASE_URL", True),
+        ("AZURE_STORAGE_CONNECTION_STRING", True),
+        ("REDIS_URL", True),
+        ("CELERY_BROKER_URL", True),
+        ("MONGODB_URI", True),
+        ("APP_API_TOKEN", True),
+        ("HOMEPAGE_URL", False),
+        ("DEVXKIT_TEST_DOCS_URL", False),
+        ("PATH", False),
+        ("LC_ALL", False),
+        ("URL", False),
+    ],
+)
+def test_credential_bearing_env_name_rule(name: str, expected: bool) -> None:
+    assert runner.credential_bearing_env_name(name) is expected
+
+
+def test_child_environment_scrubs_connection_string_names(
+    tmp_path: Path, evidence: Path, monkeypatch
+) -> None:
+    """Issue #40: conventional credential-bearing connection strings never reach a child."""
+    for name, value in (
+        ("DATABASE_URL", "postgres://fixture-user:fixture-pass@example.invalid/db"),
+        ("SENTRY_DSN", "https://fixture-key@sentry.invalid/1"),
+        ("REDIS_URL", "redis://:fixture-pass@host.invalid:6379"),
+        ("CELERY_BROKER_URL", "amqp://fixture:pass@host.invalid//"),
+        ("AZURE_STORAGE_CONNECTION_STRING", "AccountKey=fixture"),
+        ("MONGODB_URI", "mongodb://fixture:pass@host.invalid/db"),
+        ("fixture_pg_dsn", "postgres://fixture:pass@host.invalid/db"),
+    ):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("DEVXKIT_HOMEPAGE_URL", "https://example.invalid")
+    root, head = make_repo(
+        tmp_path, ["sh -c 'echo \"[$DATABASE_URL][$fixture_pg_dsn][$DEVXKIT_HOMEPAGE_URL]\"'"]
+    )
+    report = runner.run_ci(root, head, evidence_base=evidence)
+    assert report.result == "pass" and report.scrubbed_env_count >= 7
+    dumped = json.dumps(report.as_json())
+    assert "fixture-pass" not in dumped and "AccountKey" not in dumped
+    log = (report.evidence_dir / "step-01.log").read_text()
+    assert "fixture-pass" not in log
+    assert "[][https://example.invalid]" in log  # connection strings empty; benign URL kept
+
+
 def test_evidence_directory_safety(tmp_path: Path) -> None:
     root, head = make_repo(tmp_path, ["true"])
     loose = tmp_path / "loose"
