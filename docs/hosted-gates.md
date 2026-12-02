@@ -79,3 +79,38 @@ execute code on a host you own).
 Measured local-gate timings that motivated the tiering live in
 [local CI](local-ci.md#measured-baseline-v1.10); hosted-runner durations are
 hardware-dependent and are not claimed from this workstation.
+
+## Read-only verification: `devxkit delivery gate`
+
+`devxkit delivery gate [--pr N | --branch NAME] [--release] [--wait ...]`
+turns the trust boundaries above into one bounded, read-only report. It
+never merges, comments, writes a status, or mutates anything — it re-reads
+remote evidence on every invocation, so a repeat after an interruption is a
+safe resume (nothing is persisted locally).
+
+- **Exact identity.** The PR is resolved by number or branch; required
+  contexts come from the base branch's protection settings, and each is
+  evaluated against check runs at the **exact `headRefOid`** (never a rollup
+  for another revision). A mid-poll head change is a HOLD with the observed
+  drift, not stale evidence.
+- **Required-check trust.** Missing, pending, skipped or unreadable contexts
+  are HOLD, never PASS. When the protection settings are unreadable (no
+  admin scope) or require no checks at all, the report says so and HOLDs —
+  it never invents a context list or a vacuous pass.
+- **Integrated tree.** For a merged PR the report reads the sentinel check
+  run at the **exact merge commit**. A missing or skipped sentinel run means
+  the integrated tree is unverified; PR-head evidence never covers it.
+- **Release/final-gate readiness.** `--release` adds the read-only release
+  plan for the declared version (published / ready-to-publish / blocked),
+  with the same unknown-is-HOLD rule.
+- **Bounded polling.** `--wait --max-attempts N --interval S` re-reads the
+  same endpoints while required checks are pending; the budget is bounded
+  (attempts ≤ 60, interval 5–600 s) and Ctrl-C leaves nothing behind.
+- **Local evidence stays local.** The latest `devxkit ci run` receipt is
+  surfaced as context only (`counts_toward: local_only`); a `mode:
+  "selective"` receipt is explicitly not a full gate, and neither receipt
+  ever satisfies a hosted check.
+
+PASS exits 0; every HOLD exits 1 with the exact missing evidence and no
+remote side effects. The Director still owns merge, release and every write;
+the gate only states what is proven at which SHA.

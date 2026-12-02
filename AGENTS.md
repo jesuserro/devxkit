@@ -20,6 +20,7 @@ lives in `pyproject.toml`.
 | Capability catalog | `devxkit agent capabilities --json` |
 | Knowledge sources | `devxkit knowledge sources` |
 | Delivery readiness | `devxkit delivery status` |
+| Hosted-gate evidence | `devxkit delivery gate --pr N` |
 | Exact-head local gate | `devxkit ci plan` / `devxkit ci run --expected-head SHA` |
 | GitHub task inventory/plan | `devxkit task list` / `devxkit task plan` |
 | Event ledger | `devxkit event poll` / `run-once` / `status` |
