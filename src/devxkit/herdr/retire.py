@@ -175,9 +175,16 @@ def _inspect(prefix: list[str], workspace_id: str, deps: HerdrDeps) -> dict[str,
             [],
         )
     tokens = label.split()
-    if len(tokens) != 4 or not _LEGACY_AGENT_RE.match(tokens[2] or ""):
+    if tokens[:3] == ["DXK", "observe", "log"] and len(tokens) >= 7:
+        agent, session_prefix, key = tokens[-3:]
+        if len(session_prefix) != 8:
+            return _refusal("refused", "invalid legacy log session prefix; untouched", [])
+    elif tokens[:2] == ["DXK", "observe"] and len(tokens) == 4:
+        agent, key = tokens[2:]
+    else:
         return _refusal("refused", "the legacy observer label is not parseable; untouched", [])
-    key = tokens[3]
+    if not _LEGACY_AGENT_RE.fullmatch(agent):
+        return _refusal("refused", "invalid legacy observer agent; untouched", [])
     if not LEGACY_KEY_RE.fullmatch(key):
         return _refusal(
             "refused", "the legacy label carries no full 16-character key; untouched", []
@@ -186,7 +193,7 @@ def _inspect(prefix: list[str], workspace_id: str, deps: HerdrDeps) -> dict[str,
         {
             "name": "legacy_label_parsed",
             "result": "pass",
-            "detail": f"agent {tokens[2]}, observer key {key}",
+            "detail": f"agent {agent}, observer key {key}",
         }
     ]
 

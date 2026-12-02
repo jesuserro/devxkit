@@ -322,3 +322,17 @@ def test_second_worker_gets_a_new_tab_in_the_same_canonical_workspace(tmp_path: 
     new_pane = _pane_of(fake, "c" * 16)
     assert new_pane["pane_id"] != first_pane["pane_id"]
     assert new_pane["tab_id"] != first_pane["tab_id"]
+
+
+def test_retire_explicit_legacy_log_label_preserves_token_requirement(tmp_path: Path) -> None:
+    _main, _linked, fake = _with_observer(tmp_path)
+    wid = _legacy_workspace(
+        fake, KEY_A, label=f"DXK observe log example project opencode ses_1234 {KEY_A}"
+    )
+    report = plan_legacy_retirement(workspace_id=wid, task_complete=True, deps=fake.deps())
+    assert report["action"] == "would_retire"
+    fake.panes[-1].pop("tokens")
+    report = plan_legacy_retirement(workspace_id=wid, task_complete=True, deps=fake.deps())
+    assert report["action"] == "refused"
+    assert "HOLD" in report["reason"]
+    assert not fake.closed_tabs
