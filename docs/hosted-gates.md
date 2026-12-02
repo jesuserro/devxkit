@@ -91,12 +91,14 @@ safe resume (nothing is persisted locally).
 - **Exact identity.** The PR is resolved by number or branch; required
   contexts come from the base branch's protection settings, and each is
   evaluated against check runs at the **exact `headRefOid`** (never a rollup
-  for another revision). A mid-poll head change is a HOLD with the observed
-  drift, not stale evidence.
+  for another revision). A mid-poll head or base identity change is a HOLD,
+  not stale evidence. Every returned check-run SHA must match the queried
+  revision; incomplete responses are HOLD.
 - **Required-check trust.** Missing, pending, skipped or unreadable contexts
   are HOLD, never PASS. When the protection settings are unreadable (no
   admin scope) or require no checks at all, the report says so and HOLDs —
-  it never invents a context list or a vacuous pass.
+  it never invents a context list or a vacuous pass. Where protection
+  pins a source app, only check runs from that app satisfy the context.
 - **Integrated tree.** For a merged PR the report reads the sentinel check
   run at the **exact merge commit**. A missing or skipped sentinel run means
   the integrated tree is unverified; PR-head evidence never covers it.

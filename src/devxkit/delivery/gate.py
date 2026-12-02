@@ -84,6 +84,7 @@ class CheckRunSummary:
     conclusion: str | None
     started_at: str | None
     html_url: str | None
+    app_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,8 +247,8 @@ def _read_pr_identity(
 
 def _read_required_contexts(
     run: GhRunner, root: Path, base_branch: str
-) -> tuple[tuple[str, ...], bool, str | None]:
-    """Return ``(contexts, known, detail)``; ``known`` is False when unreadable."""
+) -> tuple[tuple[str, ...], dict[str, int], bool, str | None]:
+    """Read required contexts and their explicit source-app restrictions."""
     completed = run(
         [
             "gh",
@@ -260,6 +261,7 @@ def _read_required_contexts(
         detail = (completed.stderr or completed.stdout).strip().splitlines()
         return (
             (),
+            {},
             False,
             (
                 f"required-check contexts unavailable for branch {base_branch!r}: "
@@ -268,22 +270,34 @@ def _read_required_contexts(
         )
     payload = _json(completed.stdout)
     if not isinstance(payload, dict):
-        return (), False, f"required_status_checks returned invalid JSON for {base_branch!r}"
+        return (), {}, False, "required_status_checks returned invalid JSON"
     raw = payload.get("contexts")
-    if isinstance(raw, list) and all(isinstance(item, str) for item in raw):
-        return tuple(raw), True, None
     checks = payload.get("checks")
-    if isinstance(checks, list):
-        return (
-            tuple(
-                item["context"]
-                for item in checks
-                if isinstance(item, dict) and isinstance(item.get("context"), str)
-            ),
-            True,
-            None,
-        )
-    return (), False, f"required_status_checks returned no context list for {base_branch!r}"
+    contexts: list[str] = []
+    apps: dict[str, int] = {}
+    if raw is not None:
+        if not isinstance(raw, list) or not all(isinstance(item, str) and item for item in raw):
+            return (), {}, False, "malformed required contexts"
+        contexts.extend(raw)
+    if checks is not None:
+        if not isinstance(checks, list):
+            return (), {}, False, "malformed required check sources"
+        for item in checks:
+            if not isinstance(item, dict):
+                return (), {}, False, "malformed required check source"
+            context, app_id = item.get("context"), item.get("app_id")
+            if not isinstance(context, str) or not context:
+                return (), {}, False, "malformed required check context"
+            if app_id is not None and (type(app_id) is not int or (app_id != -1 and app_id <= 0)):
+                return (), {}, False, "malformed required check app identity"
+            if context in apps and app_id != apps[context]:
+                return (), {}, False, "conflicting required check app identities"
+            if type(app_id) is int and app_id > 0:
+                apps[context] = app_id
+            contexts.append(context)
+    if raw is None and checks is None:
+        return (), {}, False, "required_status_checks returned no context list"
+    return tuple(dict.fromkeys(contexts)), apps, True, None
 
 
 def _read_check_runs(
@@ -300,6 +314,9 @@ def _read_check_runs(
     raw = payload.get("check_runs") if isinstance(payload, dict) else None
     if not isinstance(raw, list):
         return (), f"check-runs returned invalid JSON for {sha[:12]}"
+    total = payload.get("total_count")
+    if type(total) is not int or total != len(raw):
+        return (), f"incomplete check-runs response for {sha[:12]}"
     runs: list[CheckRunSummary] = []
     for item in raw:
         if not isinstance(item, dict):
@@ -307,6 +324,10 @@ def _read_check_runs(
         name = item.get("name")
         if not isinstance(name, str) or not name:
             continue
+        if item.get("head_sha") != sha:
+            return (), f"check-run revision mismatch for {sha[:12]}"
+        app = item.get("app")
+        app_id = app.get("id") if isinstance(app, dict) else None
         runs.append(
             CheckRunSummary(
                 name=name,
@@ -318,6 +339,7 @@ def _read_check_runs(
                     item.get("started_at") if isinstance(item.get("started_at"), str) else None
                 ),
                 html_url=item.get("html_url") if isinstance(item.get("html_url"), str) else None,
+                app_id=app_id if type(app_id) is int else None,
             )
         )
     return tuple(runs), None
@@ -336,7 +358,7 @@ def _classify(run: CheckRunSummary | None) -> tuple[SectionVerdict, str]:
     """One check run at one exact revision; missing is never a pass."""
     if run is None:
         return "missing", "no check run at this exact revision"
-    if run.conclusion in _PASS_CONCLUSIONS:
+    if run.status == "completed" and run.conclusion in _PASS_CONCLUSIONS:
         return "pass", f"conclusion {run.conclusion} at this exact revision"
     if run.conclusion in _FAIL_CONCLUSIONS:
         return "fail", f"conclusion {run.conclusion}"
@@ -348,7 +370,7 @@ def _classify(run: CheckRunSummary | None) -> tuple[SectionVerdict, str]:
 
 
 def _evaluate_contexts(
-    contexts: tuple[str, ...], runs: tuple[CheckRunSummary, ...]
+    contexts: tuple[str, ...], runs: tuple[CheckRunSummary, ...], apps: dict[str, int]
 ) -> tuple[tuple[ContextVerdict, ...], SectionVerdict]:
     if not contexts:
         return (), "unknown"
@@ -358,7 +380,12 @@ def _evaluate_contexts(
         by_name[run.name] += (run,)
     verdicts = []
     for context in contexts:
-        verdict, detail = _classify(_latest_run(by_name.get(context, ())))
+        candidates = by_name.get(context, ())
+        if context in apps:
+            candidates = tuple(item for item in candidates if item.app_id == apps[context])
+        verdict, detail = _classify(_latest_run(candidates))
+        if context in apps:
+            detail += f"; required source app {apps[context]}"
         verdicts.append(ContextVerdict(context=context, verdict=verdict, detail=detail))
     overall: SectionVerdict = "pass"
     for item in verdicts:
@@ -527,16 +554,17 @@ def build_delivery_gate_report(
     attempts = 1
     required: tuple[str, ...] = ()
     required_known: bool | None = None
+    required_apps: dict[str, int] = {}
     required_detail: str | None = None
     head_runs: tuple[CheckRunSummary, ...] = ()
     head_problem: str | None = None
     head_overall: SectionVerdict = "unknown"
     while True:
-        required, required_known, required_detail = _read_required_contexts(
+        required, required_apps, required_known, required_detail = _read_required_contexts(
             run, root, pr.base_branch or "main"
         )
         head_runs, head_problem = _read_check_runs(run, root, pr.head)
-        _, head_overall = _evaluate_contexts(required, head_runs)
+        _, head_overall = _evaluate_contexts(required, head_runs, required_apps)
         fresh, fresh_problem = _read_pr_identity(run, root, resolved)
         if fresh is None:
             reasons.append(fresh_problem or "PR identity became unavailable during polling")
@@ -548,13 +576,19 @@ def build_delivery_gate_report(
             )
             pr = fresh
             break
+        if fresh.base_branch != pr.base_branch or fresh.base_oid != pr.base_oid:
+            reasons.append("PR base changed during polling; re-run the gate to bind the new base")
+            pr = fresh
+            break
         pr = fresh
         if not wait or head_overall != "pending" or attempts >= max_attempts:
             break
         pause(interval_seconds)
         attempts += 1
 
-    context_verdicts, head_verdict = _evaluate_contexts(required, head_runs)
+    context_verdicts, head_verdict = _evaluate_contexts(required, head_runs, required_apps)
+    if pr.base_branch is None or pr.base_oid is None:
+        unverified.append("PR base identity unavailable")
     if required_known is not True:
         unverified.append(required_detail or "required-check contexts are unknown")
     elif not required:
@@ -702,6 +736,7 @@ def build_delivery_gate_json(report: DeliveryGateReport) -> dict[str, Any]:
                     "conclusion": item.conclusion,
                     "started_at": item.started_at,
                     "url": item.html_url,
+                    "app_id": item.app_id,
                 }
                 for item in report.head_runs
             ],

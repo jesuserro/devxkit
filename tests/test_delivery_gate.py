@@ -112,7 +112,10 @@ class FakeGh:
         if "check-runs" in text:
             sha = argv[-1].split("/")[-2]
             return _ok(
-                {"total_count": len(self.runs.get(sha, [])), "check_runs": self.runs.get(sha, [])}
+                {
+                    "total_count": len(self.runs.get(sha, [])),
+                    "check_runs": [{"head_sha": sha, **item} for item in self.runs.get(sha, [])],
+                }
             )
         raise AssertionError(f"unexpected gh call: {argv}")
 
@@ -494,3 +497,48 @@ def test_local_receipt_for_another_revision_is_flagged_unknown_evidence(
     assert report.local_evidence is not None
     assert report.local_evidence.head_matches is False
     assert "another revision" in report.local_evidence.detail
+
+
+def test_required_app_identity_is_enforced(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    contexts = {"contexts": ["validate"], "checks": [{"context": "validate", "app_id": 15368}]}
+    run = {"name": "validate", "status": "completed", "conclusion": "success"}
+    for app_id, expected in [(None, "hold"), (999, "hold"), (15368, "pass")]:
+        fake = FakeGh(contexts=contexts, runs={HEAD: [{**run, "app": {"id": app_id}}]})
+        assert build_delivery_gate_report(root, pr_number=7, runner=fake).verdict == expected
+
+
+def test_base_change_during_read_holds(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    fake = FakeGh()
+    reads = 0
+
+    def scripted(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        nonlocal reads
+        if " ".join(argv).startswith("gh pr view"):
+            reads += 1
+            if reads > 1:
+                return _ok({**PR_OPEN, "baseRefOid": OTHER})
+        return fake(argv, cwd)
+
+    report = build_delivery_gate_report(root, pr_number=7, runner=scripted)
+    assert report.verdict == "hold"
+    assert any("PR base changed" in reason for reason in report.reasons)
+
+
+def test_wrong_check_revision_holds(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    fake = FakeGh(runs={HEAD: [{**item, "head_sha": OTHER} for item in PASS_RUNS[HEAD]]})
+    assert build_delivery_gate_report(root, pr_number=7, runner=fake).verdict == "hold"
+
+
+def test_incomplete_check_runs_hold(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    fake = FakeGh()
+
+    def scripted(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        if "check-runs" in " ".join(argv):
+            return _ok({"total_count": 40, "check_runs": PASS_RUNS[HEAD]})
+        return fake(argv, cwd)
+
+    assert build_delivery_gate_report(root, pr_number=7, runner=scripted).verdict == "hold"
