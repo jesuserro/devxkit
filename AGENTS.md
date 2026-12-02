@@ -99,7 +99,8 @@ Run these native commands for ordinary work. The prepared-slice interface
 - `docs/dashboard.md` — read-only operational HTML dashboard over the ecosystem snapshot.
 - `docs/routing.md` — evidence-driven route plan, explicit worktree claim/handoff, limits.
 - `docs/workers.md` — explicit allowlisted local/SSH worker profiles, fixed read-only probes and the one confirmed exact-revision CI command.
-- `docs/local-ci.md` — `devxkit ci` exact-revision local runner, evidence and limits.
+- `docs/local-ci.md` — `devxkit ci` exact-revision local runner, evidence, opt-in selective validation and limits.
+- `docs/hosted-gates.md` — reusable exhaustive-PR/main-sentinel hosted design and its trust boundaries.
 - `releases/README.md` — public release and private milestone distinction.
 - `docs/devxkit-migration.md` — configuration bridges and consumer cutover guidance.
 

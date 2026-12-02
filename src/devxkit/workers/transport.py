@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from devxkit.ci.runner import _GIT_ENV_DROP, _SECRET_NAME, _terminate
+from devxkit.ci.runner import _GIT_ENV_DROP, _terminate, credential_bearing_env_name
 
 from .policy import declared_path_is_safe
 
@@ -71,16 +71,20 @@ class TransportResult:
 def _scrubbed_env() -> dict[str, str]:
     """Child environment: the CI runner's rules, plus every ``GIT_*`` override.
 
-    Credential-looking names are dropped (same rule as the CI runner), the
-    CI runner's repository-override variables are dropped, and so is every
-    other ``GIT_*`` variable (object/alternate/namespace/config overrides), so
-    an inherited override can never redirect a probe or the CI run to a
-    different repository than the declared checkout.
+    Credential-looking names are dropped (same rule as the CI runner,
+    including conventional credential-bearing connection-string names such as
+    ``DATABASE_URL``/``*_DSN``), the CI runner's repository-override variables
+    are dropped, and so is every other ``GIT_*`` variable (object/alternate/
+    namespace/config overrides), so an inherited override can never redirect
+    a probe or the CI run to a different repository than the declared
+    checkout.
     """
     env = {
         k: v
         for k, v in os.environ.items()
-        if not _SECRET_NAME.search(k) and k not in _GIT_ENV_DROP and not k.startswith("GIT_")
+        if not credential_bearing_env_name(k)
+        and k not in _GIT_ENV_DROP
+        and not k.startswith("GIT_")
     }
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["LC_ALL"] = "C"

@@ -10,6 +10,7 @@ import typer
 from devxkit.output import JSON_OUTPUT_OPTION, echo_json
 
 from . import runner
+from .selection import SelectionDecision
 
 app = typer.Typer(
     help="Exact-revision local validation runner; local PASS is not a hosted check.",
@@ -21,6 +22,23 @@ EvidenceOption = Annotated[
     typer.Option(
         "--evidence-dir",
         help="Private base directory for evidence (default: XDG state dir, outside the worktree).",
+    ),
+]
+BaseOption = Annotated[
+    str | None,
+    typer.Option(
+        "--base",
+        help="Explicit full SHA of the selective diff base (requires --selective).",
+    ),
+]
+SelectiveOption = Annotated[
+    bool,
+    typer.Option(
+        "--selective",
+        help=(
+            "Opt-in: run only the commands the committed impact contract selects for "
+            "the base..head changed paths; any ambiguity runs the full gate instead."
+        ),
     ),
 ]
 
@@ -52,6 +70,8 @@ def plan_command(
     expected_head: Annotated[
         str | None, typer.Option("--expected-head", help="Full SHA to compare with HEAD.")
     ] = None,
+    base: BaseOption = None,
+    selective: SelectiveOption = False,
     as_json: JSON_OUTPUT_OPTION = False,
 ) -> None:
     """Show what `ci run` would execute. Read-only; runs nothing, writes nothing."""
@@ -60,13 +80,45 @@ def plan_command(
     except runner.CiRefusal as error:
         _refuse(error.reasons, as_json)
         return
+    decision: SelectionDecision | None = None
+    if selective or base is not None:
+        if not selective:
+            _refuse(["base_requires_selective: --base only applies to a --selective run"], as_json)
+            return
+        try:
+            decision = runner.selective_decision(ws, base)
+        except runner.CiRefusal as error:
+            _refuse(error.reasons, as_json)
+            return
+    selection = decision.as_json() if decision is not None else None
     if as_json:
-        echo_json(runner.plan_json(ws, expected_head), sort_keys=True)
+        echo_json(runner.plan_json(ws, expected_head, selection), sort_keys=True)
     else:
         typer.echo(f"devxkit ci plan: {ws.project_name or 'unknown project'}")
         typer.echo(f"HEAD {ws.head}  tree {ws.tree}")
+        selected: set[int] | None = (
+            set(decision.selected)
+            if decision is not None and decision.mode == "selective"
+            else None
+        )
         for step in ws.steps:
-            typer.echo(f"  {step.index}. [{step.mode}] {step.command}")
+            suffix = (
+                "  [skipped by selection]"
+                if selected is not None and step.index not in selected
+                else ""
+            )
+            typer.echo(f"  {step.index}. [{step.mode}] {step.command}{suffix}")
+        if decision is not None:
+            if decision.mode == "selective":
+                rules = ", ".join(decision.matched_rules) or "none"
+                typer.echo(
+                    f"selective: would run {list(decision.selected)} "
+                    f"(matched: {rules}; {decision.changed_paths_count} changed paths)"
+                )
+            else:
+                typer.echo("selective: FULL FALLBACK")
+                for reason in decision.reasons:
+                    typer.echo(f"  - {reason}")
         typer.echo("READY" if not ws.blockers else "NOT READY")
         for blocker in ws.blockers:
             typer.echo(f"  - {blocker}")
@@ -84,13 +136,18 @@ def run_command(
         float, typer.Option("--timeout-seconds", help="Per-command timeout in seconds.")
     ] = runner.DEFAULT_TIMEOUT_SECONDS,
     evidence_dir: EvidenceOption = None,
+    base: BaseOption = None,
+    selective: SelectiveOption = False,
     as_json: JSON_OUTPUT_OPTION = False,
 ) -> None:
     """Run the committed validation contract at the exact HEAD, stopping on first failure.
 
     Executes `[devxkit.agent.validation].commands` from the clean current worktree.
     Refuses (exit 2, nothing executed) on dirty tree, HEAD mismatch, or missing/invalid
-    config. Exit: 0 pass, 1 failure/drift, 124 timeout. Logs stay in the private
+    config. With `--selective --base SHA`, only the commands chosen by the committed
+    impact contract for the base..head diff execute; ambiguity runs the full gate,
+    and a selective PASS is recorded as `mode: selective`, never a full-gate PASS.
+    Exit: 0 pass, 1 failure/drift, 124 timeout. Logs stay in the private
     evidence directory; output here never includes raw logs.
     """
     try:
@@ -99,6 +156,8 @@ def run_command(
             expected_head,
             evidence_base=evidence_dir,
             timeout_seconds=timeout_seconds,
+            base=base,
+            selective=selective,
         )
     except runner.CiRefusal as error:
         _refuse(error.reasons, as_json)
@@ -125,8 +184,9 @@ def status_command(
 ) -> None:
     """Show the latest local CI evidence for this worktree (read-only).
 
-    Exit 0 only for a complete local PASS; anything else exits 1. A local PASS
-    is never a hosted GitHub check result.
+    Exit 0 only for a complete local full-gate PASS at the current HEAD;
+    selective evidence always exits 1. A local PASS is never a hosted GitHub
+    check result.
     """
     try:
         ws = runner.inspect_workspace(Path.cwd())
@@ -150,6 +210,9 @@ def status_command(
             typer.echo(f"devxkit ci status: {problem}")
         raise typer.Exit(code=1)
     current = payload.get("head") == ws.head and payload.get("tree") == ws.tree
+    # Legacy evidence (pre-v1.10) has no "mode" and is a full gate by construction.
+    mode = payload.get("mode", "full")
+    mode_recognized = mode in ("full", "selective")
     out = {
         "schema_version": runner.CI_SCHEMA_VERSION,
         "generator": f"{runner.CI_GENERATOR} status",
@@ -158,6 +221,8 @@ def status_command(
         "matches_current_head": current,
         "current_head": ws.head,
         "current_dirty": ws.dirty,
+        "mode": mode,
+        "full_gate": mode_recognized and mode == "full",
         "evidence": payload,
     }
     if as_json:
@@ -165,10 +230,14 @@ def status_command(
     else:
         typer.echo(render_report(payload), nl=False)
         typer.echo(f"matches current HEAD: {'yes' if current else 'NO'}")
+        if mode == "selective":
+            typer.echo("mode: selective evidence is NOT a full-gate PASS")
     ok = (
         payload.get("schema_version") == runner.CI_SCHEMA_VERSION
         and payload.get("state") == "complete"
         and payload.get("result") == "pass"
+        and mode_recognized
+        and mode == "full"
         and payload.get("final_head") == ws.head
         and payload.get("final_tree") == ws.tree
         and payload.get("config_sha256") == ws.config_sha256
@@ -180,7 +249,11 @@ def status_command(
 
 
 def render_report(data: dict) -> str:
-    lines = [f"devxkit ci run {data.get('run_id', '?')}: {str(data.get('result')).upper()}"]
+    mode = data.get("mode", "full")
+    headline = f"devxkit ci run {data.get('run_id', '?')}: {str(data.get('result')).upper()}"
+    if mode == "selective":
+        headline += "  (selective; NOT a full-gate PASS)"
+    lines = [headline]
     lines.append(f"HEAD {data.get('head')}  tree {data.get('tree')}")
     for step in data.get("steps", []):
         duration = step.get("duration_seconds")
@@ -190,6 +263,18 @@ def render_report(data: dict) -> str:
             f"  {step['status'].upper():7} {step['command']} (exit {step.get('exit_code')}{timing})"
             f"{extra}"
         )
+    selection = data.get("selection")
+    if isinstance(selection, dict) and selection.get("requested"):
+        if selection.get("mode") == "selective":
+            rules = ", ".join(selection.get("matched_rules") or []) or "none"
+            lines.append(
+                f"selective: ran {selection.get('selected_commands')} "
+                f"(matched: {rules}; {selection.get('changed_paths_count')} changed paths)"
+            )
+        else:
+            lines.append("selective request fell back to the FULL gate:")
+            for reason in (selection.get("reasons") or [])[:5]:
+                lines.append(f"  - {reason}")
     lines.append(f"evidence: {data.get('evidence_dir')}")
     lines.append(str(data.get("claim")))
     return "\n".join(lines) + "\n"

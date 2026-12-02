@@ -83,7 +83,11 @@ status probe set shares one overall budget, `run` bounds the CI command by
 each; nothing is silently extended. A 256 KiB output cap fails closed — a
 probe whose stream exceeds the cap is *unverifiable*, never a silently
 partial parse. The child environment drops credential-looking variable names
-(same rule as the CI runner) and **every** `GIT_*` variable (`GIT_DIR`,
+and conventional credential-bearing connection-string names (same rule as the
+CI runner: `DATABASE_URL`, `*_DSN`, `*_DB_URL`, `*_DATABASE_URL`,
+`*_CONNECTION_STRING` and the documented provider connection variables;
+name-based defense-in-depth, no completeness claim, values never inspected or
+printed) **and every** `GIT_*` variable (`GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, object/alternate/namespace
 and config overrides), so an inherited override can never redirect a probe or
 the CI run to another repository; no credential is read, forwarded or
@@ -166,19 +170,24 @@ The result keeps a transport answer strictly separate from a CI verdict:
 |--------|---------|------|
 | transport start failure (nothing launched) | `start_error`, `executed: false` | 3 |
 | ssh 255 / timeout / disconnect **after** launch | `transport_error` / `timeout`, `executed: null`, `execution_outcome: unknown` | 3 |
-| command ran, output not JSON (or capped), or receipt missing/malformed fields, wrong kind/schema/worktree/head | `unknown` | 3 |
+| command ran, output not JSON (or capped), or receipt missing/malformed fields, wrong kind/schema/worktree/head, an unrecognized `mode`, or a **selective** receipt (`mode: "selective"`) | `unknown` | 3 |
 | CI `refused` receipt | `refused` | 1 |
-| well-formed CI `fail`/`timeout`/`drift`, a step that is not PASS with exit 0, or a contradicting final head/tree | `failed` | 1 |
+| well-formed CI `fail`/`timeout`/`drift`, a step that is not PASS with exit 0 (including `skipped`), or a contradicting final head/tree | `failed` | 1 |
 | fully validated PASS receipt, but the post-run checkout is unreadable | `unknown` | 3 |
 | fully validated PASS receipt, but HEAD/tree moved or the tree is dirty afterwards | `post_run_drift` | 1 |
 | fully validated PASS receipt **and** a verified clean unchanged checkout | `pass`, `basis: validated_ci_receipt` | 0 |
 
 `pass` requires **all** of: `schema_version == 1` (an integer, not a
-boolean), `kind == local_ci_run`, `state == complete`, a bounded run id,
+boolean), `kind == local_ci_run`, a full-gate `mode` — a legacy receipt
+without `mode` is a full run by construction, an unrecognized `mode` is
+`unknown`, and `mode: "selective"` (a subset run) is always `unknown`
+(`ci_selective_receipt_is_not_full_gate`) and can never be reported as PASS —
+`state == complete`, a bounded run id,
 `worktree` equal to the declared path, `expected_head == head == final_head`
 equal to the requested full SHA, `tree == final_tree` equal to the
 independently probed tree, a 64-hex `config_sha256`, a nonempty ordered step
-list (`1..n`, at most 64) in which every step is `pass` with integer exit 0
+list (`1..n`, at most 64; `skipped` is a well-formed status that still fails
+the every-step-PASS rule) in which every step is `pass` with integer exit 0
 and a digest-only log entry, an untruncated transport answer with exit 0, and
 a verified clean post-run checkout at the same HEAD and tree. A receipt that
 only says `state=complete, result=pass, final_head=…` (the reproduced false

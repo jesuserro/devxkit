@@ -8,7 +8,9 @@ with ``--confirm``. The result contract keeps a transport answer strictly
 separate from a CI verdict: a successful transport exit proves nothing about
 validation, unparseable output is ``unknown`` (never PASS, never FAIL), and
 only a strictly validated CI receipt is ever reported as PASS: schema and
-kind, ``head == expected_head == final_head``, equal initial/final tree that
+kind, a full-gate ``mode`` (legacy receipts without ``mode`` are full-gate
+runs by construction; a ``selective`` receipt is always ``unknown``, never
+PASS), ``head == expected_head == final_head``, equal initial/final tree that
 also equals the independently probed tree, a valid config hash, a complete
 bounded ordered step list with every step PASS and exit 0, a transport exit
 of 0, untruncated output and a verified clean post-run checkout. A missing or
@@ -62,8 +64,9 @@ MAX_REASON_CHARS = 160
 
 _SHA_ANY = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_STEP_STATUSES = ("pass", "fail", "timeout", "drift", "not_run")
+_STEP_STATUSES = ("pass", "fail", "timeout", "drift", "not_run", "skipped")
 _RESULTS = ("pass", "fail", "timeout", "drift")
+_MODES = ("full", "selective")
 _LOG_FILE = re.compile(r"^step-\d{2,3}\.log$")
 
 
@@ -219,6 +222,8 @@ def _summary(parsed: dict[str, Any]) -> dict[str, Any]:
     return {
         "result": parsed.get("result") if parsed.get("result") in _RESULTS else None,
         "state": parsed.get("state") if parsed.get("state") in ("running", "complete") else None,
+        # Legacy receipts predate "mode" and are full-gate runs by construction.
+        "mode": parsed.get("mode") if parsed.get("mode") in _MODES else None,
         "run_id": parsed["run_id"]
         if isinstance(parsed.get("run_id"), str) and transport.valid_run_id(parsed["run_id"])
         else None,
@@ -266,6 +271,14 @@ def evaluate_receipt(
         unknown.append("ci_schema_version_unsupported")
     if parsed.get("kind") != "local_ci_run":
         unknown.append("ci_kind_unexpected")
+    mode = parsed.get("mode", "full")
+    if mode not in _MODES:
+        unknown.append("ci_mode_unrecognized")
+    elif mode == "selective":
+        # The fixed worker command runs the full contract; a selective receipt
+        # is well-formed evidence of a *subset* run and proves nothing about
+        # the full gate. It is unknown, never PASS and never a failure claim.
+        unknown.append("ci_selective_receipt_is_not_full_gate")
     if summary["run_id"] is None:
         unknown.append("ci_run_id_missing_or_malformed")
     if summary["state"] != "complete":

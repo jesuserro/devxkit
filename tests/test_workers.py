@@ -1190,6 +1190,9 @@ def _mutations() -> list[tuple[str, dict]]:
             "too_many_steps",
             good | {"steps": [dict(good["steps"][0], index=i) for i in range(1, 66)]},
         ),
+        ("mode_selective", good | {"mode": "selective"}),
+        ("mode_unrecognized", good | {"mode": "turbo"}),
+        ("mode_bool", good | {"mode": True}),
     ]
 
 
@@ -1211,6 +1214,7 @@ def test_step_failures_and_tree_drift_are_failed_not_pass(
     good = ci_receipt(SHA_A)
     for receipt in (
         good | {"steps": [dict(good["steps"][0], status="fail", exit_code=1)]},
+        good | {"steps": [dict(good["steps"][0], status="skipped", exit_code=None)]},
         good | {"steps": [dict(good["steps"][0], exit_code=3)]},
         good | {"final_tree": "f" * 40},
         good | {"tree": "f" * 40},  # not the independently probed tree
@@ -1218,6 +1222,32 @@ def test_step_failures_and_tree_drift_are_failed_not_pass(
         setup_ssh(monkeypatch, tmp_path, HEAD=SHA_A, CI_RUN_JSON=json.dumps(receipt))
         payload, code = run_ssh_confirmed(tmp_path)
         assert payload["outcome"] == "failed" and code == 1, receipt
+
+
+def test_selective_receipt_is_unknown_never_pass_or_fail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A selective receipt proves a subset ran; it proves nothing about the full gate."""
+    receipt = ci_receipt(SHA_A) | {
+        "mode": "selective",
+        "selection": {"requested": True, "decision": "selective"},
+    }
+    setup_ssh(monkeypatch, tmp_path, HEAD=SHA_A, CI_RUN_JSON=json.dumps(receipt))
+    payload, code = run_ssh_confirmed(tmp_path)
+    assert payload["outcome"] == "unknown" and code == 3
+    assert "ci_selective_receipt_is_not_full_gate" in payload["reasons"]
+    assert payload["ci"]["mode"] == "selective"
+
+
+def test_legacy_receipt_without_mode_stays_a_valid_full_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    receipt = ci_receipt(SHA_A)
+    assert "mode" not in receipt  # pre-v1.10 evidence
+    setup_ssh(monkeypatch, tmp_path, HEAD=SHA_A, CI_RUN_JSON=ci_pass_json(SHA_A))
+    payload, code = run_ssh_confirmed(tmp_path)
+    assert payload["outcome"] == "pass" and code == 0
+    assert payload["ci"]["mode"] is None
 
 
 def test_a_valid_pass_receipt_with_nonzero_transport_exit_is_unknown(
@@ -1316,6 +1346,26 @@ def test_child_environment_drops_git_overrides_and_credentials(
     env = transport._scrubbed_env()
     assert not [k for k in env if k.startswith("GIT_") and k != "GIT_OPTIONAL_LOCKS"]
     assert "MY_API_TOKEN" not in env
+
+
+def test_transport_env_drops_connection_string_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #40: the worker transport reuses the CI connection-string rule."""
+    dropped = (
+        "DATABASE_URL",
+        "SENTRY_DSN",
+        "REDIS_URL",
+        "CELERY_BROKER_URL",
+        "AZURE_STORAGE_CONNECTION_STRING",
+        "MONGODB_URI",
+    )
+    for name in dropped:
+        monkeypatch.setenv(name, "fixture-value")
+    monkeypatch.setenv("HOMEPAGE_URL", "https://example.invalid")
+    env = transport._scrubbed_env()
+    assert all(name not in env for name in dropped)
+    assert env["HOMEPAGE_URL"] == "https://example.invalid"
 
 
 def test_status_local_ignores_inherited_git_overrides(

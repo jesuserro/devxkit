@@ -76,7 +76,9 @@ stop event or a log end is not proof of stopping or of success.
   skipped required checks are not PASS.
 - When the user authorized it, merge automatically after exact-SHA CI is green
   and the diff matches scope; otherwise stop at the PR. Verify the merged main
-  commit and its sentinel CI.
+  commit and its sentinel CI. Merge creates a new integrated tree that no PR
+  check evaluated: the post-merge sentinel verifies that exact tree, and it is
+  a canary — never a second exhaustive gate and never a release gate.
 - Dependent tasks start from the merged main SHA, not from assumptions.
 
 ## 7. Release, cleanliness, truthful HOLD

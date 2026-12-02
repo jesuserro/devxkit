@@ -26,6 +26,20 @@ private evidence (durations, exit codes, log hashes). See
 [local-ci.md](local-ci.md). It does not replace the wheel smoke below or hosted
 CI.
 
+For iteration economy, `devxkit ci run --expected-head <sha> --selective
+--base <ancestor-sha>` runs only the commands the committed
+`[devxkit.agent.validation.selective]` impact contract selects for the
+base..head changed paths; any ambiguity runs the full gate with recorded
+reasons, and a selective PASS is recorded as `mode: "selective"` — never a
+full-gate PASS. Selective evidence is never a substitute for the canonical
+gate above or for hosted checks ([local CI](local-ci.md#selective-runs-opt-in-fail-closed),
+[hosted gates](hosted-gates.md)).
+
+Note for integration tests: runner children no longer inherit
+credential-bearing connection-string environment names (including
+`DEVXKIT_TEST_DATABASE_URL`); run PostgreSQL integration tests natively or
+via a committed dotenv-loading command.
+
 ## Clean-HOME wheel smoke
 
 This builds the wheel and installs it only into a disposable validation venv,

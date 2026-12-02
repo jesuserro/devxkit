@@ -9,12 +9,14 @@ GitHub Actions, not a workflow engine, and its result is never a hosted check.
 
 | Command | Effect |
 |---------|--------|
-| `devxkit ci plan [--expected-head SHA] [--json]` | Read-only. Lists the commands that would run, how each would be executed, and any blockers. Exit 1 when not ready. |
-| `devxkit ci run --expected-head SHA [--timeout-seconds N] [--evidence-dir DIR] [--json]` | Runs the commands. Writes only to the private evidence directory. |
-| `devxkit ci status [--run-id ID] [--evidence-dir DIR] [--json]` | Read-only. Shows the latest (or named) evidence and whether it matches the current HEAD. Exit 0 only for a complete local PASS at the current HEAD. |
+| `devxkit ci plan [--expected-head SHA] [--base SHA --selective] [--json]` | Read-only. Lists the commands that would run, how each would be executed, any blockers, and — with `--base SHA --selective` — the changed-path impact decision (subset or full fallback, with reasons). Exit 1 when not ready; exit 2 when the selective request itself is refused. |
+| `devxkit ci run --expected-head SHA [--timeout-seconds N] [--evidence-dir DIR] [--base SHA --selective] [--json]` | Runs the commands. Writes only to the private evidence directory. With `--base SHA --selective`, runs only the commands the committed impact contract selects (full fallback on any ambiguity). |
+| `devxkit ci status [--run-id ID] [--evidence-dir DIR] [--json]` | Read-only. Shows the latest (or named) evidence and whether it matches the current HEAD. Exit 0 only for a complete local **full-gate** PASS at the current HEAD; selective evidence always exits 1. |
 
-Exit codes for `run`: `0` pass, `1` command failure or drift, `2` refused
-(nothing executed), `124` timeout.
+Exit codes for `run`: `0` pass (a selective run exits 0 only when its
+*selected subset* passed — the `mode` field, not the exit code, distinguishes
+it), `1` command failure or drift, `2` refused (nothing executed), `124`
+timeout.
 
 ## Safety contract
 
@@ -40,10 +42,27 @@ Exit codes for `run`: `0` pass, `1` command failure or drift, `2` refused
   variables, globs or leading `VAR=value` run via `/bin/sh -c`, exactly as the
   contract wrote them; `plan` shows the mode of each. Because the contract is
   committed and trusted, this is the same authority as running the gate by hand.
-- **No credential exposure.** The child environment drops variables whose names
-  look like credentials (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`,
-  `*AUTH*`, …); only the count is reported. Stdin is closed. No network or
-  GitHub write is performed by the runner itself.
+- **No credential exposure.** The child environment drops variables whose
+  names look like credentials (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`,
+  `*API_KEY*`, `*AUTH*`, …) **and** conventional credential-bearing
+  connection-string names: `DATABASE_URL`, any `*_DSN`, `*_DB_URL`,
+  `*_DATABASE_URL`, `*_CONNECTION_STRING`, and the documented provider
+  connection variables (`REDIS_URL`, `CELERY_BROKER_URL`,
+  `CELERY_RESULT_BACKEND`, `AMQP_URL`, `RABBITMQ_URL`, `MONGODB_URI`,
+  `MONGO_URL`, `SQLALCHEMY_DATABASE_URI`, `SQLALCHEMY_DATABASE_URL`,
+  `ELASTICSEARCH_URL`); only the count is reported. This is name-based
+  defense-in-depth, **not** a claim that every secret is caught: a
+  connection string named outside the documented rule still passes through.
+  The precise boundary: sanitization governs only the *inherited process
+  environment* of runner children; project-local dotenv files are untouched
+  and outside the boundary, and the committed validation commands keep the
+  authority to load project configuration deliberately (for example
+  `sh -c '. ./.env.ci && uv run --locked pytest'`). Consequence for this
+  repository: `DEVXKIT_TEST_DATABASE_URL` (it ends in `_DATABASE_URL`) is no
+  longer inherited by `devxkit ci run` children, so the PostgreSQL
+  integration tests are skipped under the local runner; run them natively or
+  via a committed dotenv command. Stdin is closed. No network or GitHub write
+  is performed by the runner itself.
 - **Private evidence.** Default location:
   `${XDG_STATE_HOME:-~/.local/state}/devxkit/ci/<repo-key>/<run-id>/`, outside
   the worktree (an evidence dir inside the worktree is refused). Directories
@@ -59,19 +78,76 @@ Exit codes for `run`: `0` pass, `1` command failure or drift, `2` refused
 ## Evidence JSON (`schema_version: 1`)
 
 Key fields: `run_id`, `state` (`running`|`complete`), `result`
-(`pass`|`fail`|`timeout`|`drift`|`incomplete`), `scope: "local"`,
-`hosted_checks: "not_evaluated"`, `claim`, `head`, `tree`, `expected_head`,
-`final_head`, `final_tree`, `config_sha256`, `steps[]` (`index`, `command`,
-`mode`, `status` = `pass`|`fail`|`timeout`|`drift`|`not_run`, `exit_code`,
-`duration_seconds`, `reason`, `log`), `duration_seconds`, `evidence_dir`.
+(`pass`|`fail`|`timeout`|`drift`|`incomplete`), `mode` (`full`|`selective`;
+legacy evidence without `mode` is a full run by construction), `scope:
+"local"`, `hosted_checks: "not_evaluated"`, `claim`, `head`, `tree`,
+`expected_head`, `final_head`, `final_tree`, `config_sha256`, `steps[]`
+(`index`, `command`, `mode`, `status` =
+`pass`|`fail`|`timeout`|`drift`|`not_run`|`skipped`, `exit_code`,
+`duration_seconds`, `reason`, `log`), `duration_seconds`, `evidence_dir`,
+and — only for runs requested with `--selective` — a `selection` object
+(see below). Additive fields keep schema version 1.
+
+## Selective runs (opt-in, fail-closed)
+
+Selective validation is **economy for local iteration**; it never weakens the
+hosted checks and never replaces the full gate for integration decisions.
+
+- **Opt-in, explicit, committed.** It happens only when the operator passes
+  `--selective --base <full-sha>` (both flags together; each alone is a
+  refusal), and only the *committed* project contract decides the subset —
+  the tool never invents one:
+
+  ```toml
+  [[devxkit.agent.validation.selective.impact]]
+  name = "docs-and-release-notes"      # bounded identifier, recorded in evidence
+  paths = ["docs/**", "releases/**", "*.md"]  # repo-relative globs; ** crosses /
+  run = [1]                            # 1-based indices into the committed commands
+  ```
+
+  Bounds: at most 16 rules, 32 patterns per rule, 128 characters per
+  pattern; patterns are `[A-Za-z0-9._*?/[]-]` only, never absolute; `*`
+  never crosses `/`, `**` does, a trailing `**` requires at least one
+  segment; `run` indices must exist and be unique. A missing contract is a
+  refusal (`selective_contract_missing`); a malformed one is a typed refusal
+  (`selective_contract_invalid`) that never breaks a plain full run.
+- **Explicit base.** `--base` must be a full SHA that exists and is an
+  ancestor of HEAD; the changed paths are `git diff --name-only -z
+  --no-renames base head`, at most 512.
+- **Full fallback (fail-closed).** The selection is a subset only when every
+  changed path matches at least one rule and none of these apply; otherwise
+  the *full* gate runs with the reason recorded:
+  a change to `.project.toml`, `pyproject.toml`, `uv.lock` or `.github/**`
+  (`forced_full_path`), any unmatched path (`unmatched_path`), an empty diff
+  (`no_changes`), an oversized diff (`changed_paths_exceed_bound`), an
+  unreadable diff (`changed_paths_unreadable`), or a selection that covers
+  every command (`selection_equals_full`).
+- **Truthful evidence.** The report carries `mode: "selective"` or
+  `"full"`, and a `selection` object: `requested`, `decision`
+  (`selective`|`full_fallback`), `base`, `changed_paths_count`,
+  `matched_rules`, `selected_commands`, `skipped_commands`, `reasons`.
+  Unselected steps appear with status `skipped` (reason
+  `not_selected_by_impact_rule`); nothing is silently omitted. Durations use
+  the same monotonic clock as full runs.
+- **Never a full PASS.** `devxkit ci status` exits 0 only for a complete
+  **full** PASS at the current HEAD (`mode: "full"`); a selective PASS exits
+  1 with `mode: "selective"` and `full_gate: false` in JSON. The distributed
+  workers contract is stricter still: a `mode: "selective"` receipt is always
+  judged `unknown` — it can never be reported as a worker PASS (see
+  [workers](workers.md)).
+- **Hosted checks untouched.** Selection is a local decision recorded in
+  local evidence; no workflow, required check or GitHub state is read,
+  rewritten or signaled (see [hosted gates](hosted-gates.md)).
 
 ## What a local PASS means
 
 It means the committed commands exited 0 on this machine at this exact tree,
 and the tree was unchanged afterwards. It does **not** establish: required
 GitHub checks, hosted-runner OS/tool differences, the wheel-smoke job unless
-that command is in the contract, branch protection, or publication. The Director
-still verifies exact-head hosted CI before merge ([final gate](runbooks/final-gate.md)).
+that command is in the contract, branch protection, or publication. For a
+**selective** PASS it only establishes the recorded subset at this tree —
+never the full gate. The Director still verifies exact-head hosted CI before
+merge ([final gate](runbooks/final-gate.md)).
 
 ## Why native, not `act` or a self-hosted runner
 
@@ -91,6 +167,44 @@ validate 347 s and Nix 402 s (parallel).
   could execute code on the host). No runner is registered and no workflow is
   changed; hosted required checks remain mandatory.
 
+## Measured baseline (v1.10)
+
+Exact-head full-gate run of the committed five-command contract at the v1.10
+implementation commit `3dfc32bedf41` (receipt
+`20261202T190543Z-3dfc32bedf41-33daaf`, private evidence, this maintainer
+workstation, warm uv/pytest caches, sequential single run):
+
+| Step | Command | Measured |
+|---|---|---|
+| 1 | `uv lock --check` | 0.008 s |
+| 2 | `uv run --locked ruff format --check .` | 0.032 s |
+| 3 | `uv run --locked ruff check .` | 0.032 s |
+| 4 | `uv run --locked ty check` | 0.215 s |
+| 5 | `uv run --locked pytest` | 161.427 s |
+| | **full gate total** | **161.834 s** |
+
+Representative selective subsets of the committed contract, derived from those
+measured step timings (same tree, same warm caches, sequential):
+
+- `docs-and-release-notes` rule → command 1 only: ~0.03 s of command time
+  (vs ~161.8 s full) — this is the rule that carries almost all of the
+  selective economy, because the full-gate cost is ~99.5% pytest.
+- `tests-only` rule → commands 1, 2, 3, 5: ~161.5 s — it skips only
+  `ty check` (0.215 s here, because `ty` checks `src/` only); its value is
+  contract simplicity and the *guarantee* that a src-affecting command is
+  never skipped for a tests-only diff, not a large timing win in this
+  repository.
+
+Limits of these numbers: one workstation, one sequential run per
+measurement, warm caches (a cold first run pays uv sync and pytest
+collection), and no hosted-runner hardware parity (see the historical hosted
+comparison in the section above). A selective run requested for this
+repository's v1.10 branch itself fell back to the full gate — the diff
+touches `.project.toml`, `pyproject.toml` and `uv.lock` — which is the
+fail-closed behavior working as designed, recorded by
+`devxkit ci plan --selective --base <main-sha>` as
+`forced_full_path`.
+
 ## Limitations
 
 - Linux/POSIX process-group semantics; Windows is unsupported.
@@ -100,3 +214,9 @@ validate 347 s and Nix 402 s (parallel).
 - The tree check detects visible Git changes; ignored files (e.g. `.venv`,
   caches) may change legitimately.
 - No parallelism, matrix, caching, secrets, services or artifact upload.
+- Selective classification is by changed-path *name* only. A committed rule
+  can be semantically wrong for a project; that is the project's own
+  committed decision, recorded in evidence, and it is why unmatched paths,
+  config/dependency/workflow changes and every ambiguity fall back to the
+  full gate — which remains the only local evidence that counts for
+  integration.

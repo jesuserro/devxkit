@@ -5,6 +5,13 @@ one clean, already-assigned worktree at an explicitly expected full HEAD SHA.
 Local results are evidence about this checkout only; they are never a hosted
 GitHub check result. This is deliberately not a workflow engine: commands come
 only from the project contract, run sequentially and stop at the first failure.
+
+Opt-in selective runs (``--selective --base <full-sha>``) execute only the
+subset the *committed* impact contract selects for the base..head changed
+paths. Selection is fail-closed: ambiguity, high-risk paths, config or
+dependency changes, or anything unmatched falls back to the full gate with the
+reasons recorded in the evidence, and a selective PASS is never reported as a
+full-gate PASS.
 """
 
 from __future__ import annotations
@@ -25,9 +32,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from devxkit.agent.config import AgentConfigError, load_agent_config
+
+if TYPE_CHECKING:
+    from .selection import SelectionDecision
 
 CI_SCHEMA_VERSION = 1
 CI_GENERATOR = "devxkit ci"
@@ -44,7 +54,54 @@ _SHELL_META = re.compile(r"[|&;<>()$`\\\"'*?\[\]{}~!#\n\r]")
 _SECRET_NAME = re.compile(
     r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|AUTH", re.IGNORECASE
 )
+# Conservative, documented name rule for conventional credential-bearing
+# connection strings (issue #40): DSNs and database URLs conventionally embed
+# user:password@host, and so do the well-known provider connection variables
+# listed here. This is defense-in-depth by *name only*: it is a heuristic, it
+# claims no completeness, and it never inspects or prints values. Projects
+# that legitimately need connection configuration inside a validation command
+# keep the committed-contract authority to load a project-local dotenv file in
+# the command itself; inherited-process sanitization is the only boundary.
+_CONNECTION_NAME_EXACT = frozenset(
+    {
+        "DATABASE_URL",
+        "REDIS_URL",
+        "CELERY_BROKER_URL",
+        "CELERY_RESULT_BACKEND",
+        "AMQP_URL",
+        "RABBITMQ_URL",
+        "MONGODB_URI",
+        "MONGO_URL",
+        "SQLALCHEMY_DATABASE_URI",
+        "SQLALCHEMY_DATABASE_URL",
+        "ELASTICSEARCH_URL",
+    }
+)
+_CONNECTION_NAME_SUFFIXES = (
+    "_DSN",
+    "_DB_URL",
+    "_DATABASE_URL",
+    "_CONNECTION_STRING",
+)
 _GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+
+
+def credential_bearing_env_name(name: str) -> bool:
+    """True when an inherited environment *name* looks like a credential.
+
+    The rule matches credential-token names (``*TOKEN*``, ``*SECRET*``,
+    ``*PASSWORD*``, ``*API_KEY*``, ``*AUTH*``, …) or a conventional
+    credential-bearing connection-string name (``DATABASE_URL``, any
+    ``*_DSN``, ``*_DB_URL``, ``*_DATABASE_URL``, ``*_CONNECTION_STRING`` and
+    the documented provider connection variables). Name-based only; no value
+    is ever inspected, and no heuristic claims every secret is caught.
+    """
+    if _SECRET_NAME.search(name):
+        return True
+    upper = name.upper()
+    if upper in _CONNECTION_NAME_EXACT:
+        return True
+    return any(upper.endswith(suffix) for suffix in _CONNECTION_NAME_SUFFIXES)
 
 
 class CiRefusal(RuntimeError):
@@ -80,7 +137,7 @@ class StepResult:
     index: int
     command: str
     mode: str
-    status: str  # pass | fail | timeout | drift | not_run
+    status: str  # pass | fail | timeout | drift | not_run | skipped
     exit_code: int | None = None
     duration_seconds: float | None = None
     reason: str | None = None
@@ -115,15 +172,18 @@ class RunReport:
     final_tree: str | None = None
     steps: list[StepResult] = field(default_factory=list)
     scrubbed_env_count: int = 0
+    mode: str = "full"  # full | selective; a selective PASS is never a full PASS
+    selection: dict[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
-        return {
+        payload = {
             "schema_version": CI_SCHEMA_VERSION,
             "generator": CI_GENERATOR,
             "kind": "local_ci_run",
             "run_id": self.run_id,
             "state": self.state,
             "result": self.result,
+            "mode": self.mode,
             "scope": "local",
             "hosted_checks": "not_evaluated",
             "claim": CLAIM,
@@ -148,6 +208,9 @@ class RunReport:
             "evidence_dir": str(self.evidence_dir),
             "steps": [step.as_json() for step in self.steps],
         }
+        if self.selection is not None:
+            payload["selection"] = self.selection
+        return payload
 
 
 # --------------------------------------------------------------------- git
@@ -175,6 +238,65 @@ def _git(root: Path, *args: str) -> str:
     if completed.returncode != 0:
         raise CiRefusal([f"git {args[0]} failed"])
     return completed.stdout
+
+
+def _git_ok(root: Path, *args: str) -> bool:
+    """Read-only git query where a nonzero exit is an answer, not an error."""
+    try:
+        completed = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(root), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return completed.returncode == 0
+
+
+def _require_base(root: Path, base: str, head: str) -> None:
+    """An explicit selective base must be a full SHA commit and an ancestor."""
+    if not _FULL_SHA.fullmatch(base):
+        raise CiRefusal(["invalid_base_head: a full lowercase 40-hex commit SHA is required"])
+    try:
+        _git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
+    except CiRefusal:
+        raise CiRefusal(["invalid_base_head: unknown base revision"]) from None
+    if not _git_ok(root, "merge-base", "--is-ancestor", base, head):
+        raise CiRefusal(["invalid_base_head: base is not an ancestor of HEAD"])
+
+
+def selective_decision(ws: Workspace, base: str | None) -> SelectionDecision:
+    """Compute one opt-in selective decision for this workspace (read-only).
+
+    Raises ``CiRefusal`` (nothing executed) when ``--selective`` is requested
+    without an explicit base, without a usable committed contract, or with an
+    invalid base; the decision itself may still be a fail-closed full fallback
+    with reasons.
+    """
+    from .selection import SelectiveContractError, compute_decision, load_selective_contract
+
+    if base is None:
+        raise CiRefusal(["selective_requires_base: --selective needs an explicit --base full SHA"])
+    _require_base(ws.root, base, ws.head)
+    try:
+        contract = load_selective_contract(ws.root, len(ws.steps))
+    except SelectiveContractError as error:
+        raise CiRefusal(
+            [f"selective_contract_invalid: {reason}" for reason in error.reasons]
+        ) from None
+    if contract is None:
+        raise CiRefusal(
+            [
+                "selective_contract_missing: [devxkit.agent.validation.selective] "
+                "declares no impact rules; run the full gate without --selective"
+            ]
+        )
+    return compute_decision(
+        ws.root, base=base, head=ws.head, command_count=len(ws.steps), contract=contract
+    )
 
 
 def classify_command(command: str) -> str:
@@ -253,8 +375,12 @@ def inspect_workspace(start: Path, expected_head: str | None = None) -> Workspac
     )
 
 
-def plan_json(ws: Workspace, expected_head: str | None) -> dict[str, Any]:
-    return {
+def plan_json(
+    ws: Workspace,
+    expected_head: str | None,
+    selection: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload = {
         "schema_version": CI_SCHEMA_VERSION,
         "generator": f"{CI_GENERATOR} plan",
         "kind": "local_ci_plan",
@@ -271,8 +397,29 @@ def plan_json(ws: Workspace, expected_head: str | None) -> dict[str, Any]:
         "dirty": ws.dirty,
         "expected_head": expected_head,
         "config_sha256": ws.config_sha256,
-        "steps": [{"index": s.index, "command": s.command, "mode": s.mode} for s in ws.steps],
+        "mode": (selection or {}).get("mode", "full"),
+        "steps": [
+            {
+                "index": s.index,
+                "command": s.command,
+                "mode": s.mode,
+                "selected": _step_selected(selection, s.index),
+            }
+            for s in ws.steps
+        ],
     }
+    if selection is not None:
+        payload["selection"] = selection
+    return payload
+
+
+def _step_selected(selection: dict[str, Any] | None, index: int) -> bool | None:
+    """True/false for a computed selective decision; None when not selective."""
+    if selection is None:
+        return None
+    if selection.get("mode") != "selective":
+        return True
+    return index in (selection.get("selected_commands") or [])
 
 
 # ---------------------------------------------------------------- evidence
@@ -356,7 +503,7 @@ def _child_env() -> tuple[dict[str, str], int]:
     env: dict[str, str] = {}
     scrubbed = 0
     for key, value in os.environ.items():
-        if _SECRET_NAME.search(key):
+        if credential_bearing_env_name(key):
             scrubbed += 1
             continue
         env[key] = value
@@ -418,15 +565,32 @@ def run_ci(
     *,
     evidence_base: Path | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    base: str | None = None,
+    selective: bool = False,
 ) -> RunReport:
-    """Run the project contract at the exact expected HEAD. Raises CiRefusal before any run."""
+    """Run the project contract at the exact expected HEAD. Raises CiRefusal before any run.
+
+    With ``selective`` (and an explicit ``base``), only the commands chosen by
+    the committed impact contract for the base..head changed paths execute;
+    any ambiguity falls back to the full gate with recorded reasons. A
+    selective PASS is never a full-gate PASS: ``mode`` records the difference.
+    """
     if not _FULL_SHA.fullmatch(expected_head):
         raise CiRefusal(["invalid_expected_head: a full lowercase 40-hex commit SHA is required"])
     if not 0 < timeout_seconds <= MAX_TIMEOUT_SECONDS:
         raise CiRefusal([f"invalid_timeout: must be >0 and <={MAX_TIMEOUT_SECONDS:g} seconds"])
+    if selective and base is None:
+        raise CiRefusal(["selective_requires_base: --selective needs an explicit --base full SHA"])
+    if not selective and base is not None:
+        raise CiRefusal(["base_requires_selective: --base only applies to a --selective run"])
     ws = inspect_workspace(start, expected_head)
     if ws.blockers:
         raise CiRefusal(list(ws.blockers))
+
+    decision: SelectionDecision | None = None
+    if selective:
+        decision = selective_decision(ws, base)
+    selection_evidence = decision.as_json() if decision is not None else None
 
     run_id = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{ws.head[:12]}-{uuid.uuid4().hex[:6]}"
     run_dir = prepare_evidence_dir(evidence_base or default_evidence_base(), ws.root, run_id)
@@ -441,8 +605,19 @@ def run_ci(
         evidence_dir=run_dir,
         started_at=datetime.now(UTC).isoformat(timespec="seconds"),
         scrubbed_env_count=scrubbed,
+        mode=decision.mode if decision is not None else "full",
+        selection=selection_evidence,
         steps=[StepResult(s.index, s.command, s.mode, "not_run") for s in ws.steps],
     )
+    selected = (
+        set(decision.selected) if decision is not None and decision.mode == "selective" else None
+    )
+    if selected is not None:
+        for position, step in enumerate(ws.steps):
+            if step.index not in selected:
+                entry = report.steps[position]
+                entry.status = "skipped"
+                entry.reason = "not_selected_by_impact_rule"
     result_path = run_dir / "result.json"
     atomic_write_json(result_path, report.as_json())
 
@@ -450,6 +625,8 @@ def run_ci(
     stop_reason: str | None = None
     for position, step in enumerate(ws.steps):
         entry = report.steps[position]
+        if entry.status == "skipped":
+            continue
         if stop_reason is not None:
             entry.reason = stop_reason
             continue
