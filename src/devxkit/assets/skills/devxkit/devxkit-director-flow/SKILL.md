@@ -49,8 +49,9 @@ before and after the worker runs.
 Choose by task difficulty and by what is **verified** available: installed CLI,
 logged in, subscription or plan known, quota evidence you actually have.
 Unknown quota is reported as unknown; do not infer it from process state, token
-logs or error text. No paid or metered fallback, no Cursor IDE, no implicit
-second writer or bridge. On a confirmed quota or rate-limit stop, record the
+logs or error text. Pi uses the quota of its configured provider or account.
+No paid or metered fallback, no Cursor IDE, no implicit second writer or
+bridge. On a confirmed quota or rate-limit stop, record the
 error safely and select another authorized worker if available. The Director
 may make that decision autonomously within the granted scope; otherwise HOLD.
 `devxkit route plan` gives the evidence-ranked, policy-bounded candidate list
@@ -113,7 +114,38 @@ Three separate claims, never merged:
 | **Log-only** | a bounded tail of an exact native session log; no liveness, no exit status |
 | **Task PASS** | exit evidence + Git state + native tests + (when applicable) exact-SHA CI |
 
-Use Herdr natively with bounded observers (`references/herdr-observation.md`).
+When authorized and the native Herdr App is available, use a visible task
+tab in the existing project space. Assign one isolated managed worktree per
+worker. Record the machine, space, tab and terminal IDs. App layout and Core
+terminal cwd describe the visible terminal and its launch context. Core may
+resolve the canonical main checkout while the worker uses a managed linked
+worktree. Require the worker to report its actual cwd, worktree root, Git
+common dir, branch, assigned base SHA, observed starting HEAD and current HEAD.
+Verify those against the assignment before edits and check the final Git state
+at handoff.
+
+Use `devxkit herdr native-observe` for terminal evidence. Treat reported
+agent labels and `idle` or `done` as native observations. Obtain independent
+process/session evidence for any liveness or stop claim and use the exact-SHA
+gate for a task verdict.
+
+Record the operator's chosen launch profile and verify flags with installed
+CLI help. Initial interactive launches in the #45 dogfood prompted under
+their launch-time approval policy. For future launches where the operator
+explicitly selects autonomous Codex operation, Codex CLI 0.170.0 interactive
+help lists `--cd "$WORKTREE" --sandbox workspace-write -a never`.
+Use the already assigned managed worktree. Verify the entry point and installed
+version before launch. The workspace-only example keeps the sandbox. Where the operator explicitly
+chooses the personal full-access profile, use its verified launcher or
+`--sandbox danger-full-access -a never` rather than silently overriding it.
+Both choices retain one writer per worktree, repository governance and
+exact-SHA gates; full access is not the public default. Privilege escalation, implicit
+paid fallback and Cursor IDE are outside the profile. Report denied operations
+that block delivery as HOLD. WorkstationKit owns personal client config.
+If App is unavailable, use the authorized native agent CLI in the assigned
+worktree. DevXKit's public launch defaults stay the same.
+
+For explicitly selected legacy TUI observation, use bounded observers (`references/herdr-observation.md`).
 Preflight **requires** resolving and recording the one canonical Herdr server
 session; bind every supported headless worker with `herdr cockpit observe`
 right after launch (exact session id and cwd) and verify the returned

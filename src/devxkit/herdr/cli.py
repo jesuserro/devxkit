@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -20,6 +21,7 @@ from .distribution import (
     status_payload,
 )
 from .layout import ISSUE_RE
+from .native import NativeEvidenceError, observe_native
 from .observe import (
     MAX_OBSERVE_TIMEOUT,
     ExplicitEvidenceError,
@@ -68,6 +70,24 @@ def _session_payload(selection: SessionSelection, probe: SessionProbe | None) ->
     if probe is not None:
         payload["probe"] = probe.as_payload()
     return payload
+
+
+@app.command("native-observe")
+def native_observe_command(
+    app_exe: Annotated[Path, typer.Option(help="Absolute path to herdr-app.exe.")],
+    machine: Annotated[str, typer.Option(help="Exact machine name in Herdr App.")],
+    terminal: Annotated[str | None, typer.Option(help="Exact local address, e.g. t7.")] = None,
+    core_socket: Annotated[
+        Path | None, typer.Option(help="Explicit local Core profile socket for this machine.")
+    ] = None,
+) -> None:
+    """Print a read-only JSON inventory of native App and optional local Core evidence."""
+    try:
+        payload = observe_native(app_exe, machine, core_socket, terminal)
+    except NativeEvidenceError as exc:
+        typer.echo(f"HOLD: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    typer.echo(json.dumps(payload, indent=2))
 
 
 @cockpit_app.command("status")

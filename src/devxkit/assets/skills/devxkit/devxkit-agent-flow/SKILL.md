@@ -34,12 +34,26 @@ process exists; it does not mean the worker is busy, idle, or safe to interrupt.
 
 ## Read-only preflight
 
+When assigned a visible native Herdr App tab, use the existing project space
+and the Director's isolated managed worktree. Record machine, space, tab and
+terminal IDs if available. The App space folder and Core terminal cwd can
+reflect the launch checkout. Verify your actual shell cwd and Git identity,
+compare your starting HEAD to the assigned base or continuation SHA before
+editing, and report the current HEAD at handoff. Report native status labels
+as observations. Process identity requires independent process/session
+evidence, and task closure requires the repository's exact-SHA gate.
+
+Use the operator-selected launch profile. Under an autonomous profile,
+keep the existing sandbox and governance, and report a permission blocker
+as HOLD without privilege escalation. If App observation is unavailable,
+continue through the authorized native agent CLI in the same assigned worktree.
+
 In the assigned worktree, record:
 
 ```bash
 pwd
 git rev-parse --show-toplevel
-git rev-parse --git-common-dir
+git rev-parse --path-format=absolute --git-common-dir
 git branch --show-current
 git rev-parse HEAD
 git status --short
