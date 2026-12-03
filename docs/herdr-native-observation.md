@@ -65,8 +65,12 @@ installed client and entry point before using flags. In 0.170.0,
 `codex exec --help` does not list the interactive approval flag. The example
 was verified against installed help without launching a worker.
 
-The autonomous profile leaves the workspace sandbox in force and returns
-denied operations as failures. Keep one writer per worktree, repository
+The example above is the bounded workspace-only option. An operator may instead
+explicitly select a personal full-access profile (Codex 0.170.0:
+`--sandbox danger-full-access -a never`), as in the WorkstationKit personal
+launcher. This grants access with the operating-system privileges of that
+user; it is not the public default. Use the operator-owned selection, not an
+implicit escalation. Denied operations remain failures. Keep one writer per worktree, repository
 governance and exact-SHA gates. Escalation, implicit paid fallback and Cursor
 IDE are outside this profile. A permission blocker goes to the operator as
 HOLD. The operator owns the selection and WorkstationKit owns personal client

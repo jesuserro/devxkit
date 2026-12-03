@@ -135,8 +135,11 @@ their launch-time approval policy. For future launches where the operator
 explicitly selects autonomous Codex operation, Codex CLI 0.170.0 interactive
 help lists `--cd "$WORKTREE" --sandbox workspace-write -a never`.
 Use the already assigned managed worktree. Verify the entry point and installed
-version before launch. The profile keeps the sandbox, one writer per worktree,
-repository governance and exact-SHA gates. Privilege escalation, implicit
+version before launch. The workspace-only example keeps the sandbox. Where the operator explicitly
+chooses the personal full-access profile, use its verified launcher or
+`--sandbox danger-full-access -a never` rather than silently overriding it.
+Both choices retain one writer per worktree, repository governance and
+exact-SHA gates; full access is not the public default. Privilege escalation, implicit
 paid fallback and Cursor IDE are outside the profile. Report denied operations
 that block delivery as HOLD. WorkstationKit owns personal client config.
 If App is unavailable, use the authorized native agent CLI in the assigned
