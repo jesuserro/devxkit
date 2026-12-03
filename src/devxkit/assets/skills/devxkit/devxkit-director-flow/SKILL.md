@@ -113,7 +113,15 @@ Three separate claims, never merged:
 | **Log-only** | a bounded tail of an exact native session log; no liveness, no exit status |
 | **Task PASS** | exit evidence + Git state + native tests + (when applicable) exact-SHA CI |
 
-Use Herdr natively with bounded observers (`references/herdr-observation.md`).
+When authorized and the native Herdr App is available, use a visible task
+tab in the existing project space. Assign one isolated managed worktree per
+worker. Record the machine, space, tab and terminal IDs, then ask the worker
+to verify its actual cwd, Git common dir, branch and HEAD before editing.
+Use `devxkit herdr native-observe` for terminal evidence. A reported agent or
+idle status cannot establish process identity or task completion. If App is
+unavailable, use the authorized native agent CLI in the assigned worktree.
+
+For explicitly selected legacy TUI observation, use bounded observers (`references/herdr-observation.md`).
 Preflight **requires** resolving and recording the one canonical Herdr server
 session; bind every supported headless worker with `herdr cockpit observe`
 right after launch (exact session id and cwd) and verify the returned

@@ -34,6 +34,14 @@ process exists; it does not mean the worker is busy, idle, or safe to interrupt.
 
 ## Read-only preflight
 
+When assigned a visible native Herdr App tab, use the existing project space
+and the Director's isolated managed worktree. Verify your actual shell cwd
+and Git identity in that worktree before editing. A tab title, space folder
+or Core-reported terminal cwd cannot establish which worktree your agent is
+using. Record machine, space, tab and terminal IDs if available. If App
+observation is unavailable, continue through the authorized native agent CLI
+in the same assigned worktree.
+
 In the assigned worktree, record:
 
 ```bash
