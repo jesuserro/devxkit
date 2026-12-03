@@ -41,6 +41,28 @@ Git evidence under `core.git` and leaves `agent_process` null and
 malformed native replies exit 3 with HOLD. The JSON includes local paths and
 layout names. Use it locally and redact before sharing.
 
+## Explicit personal policy
+
+The operator’s explicit opt-in takes precedence over ordinary launch
+choices. With this policy active, every implementation runs in a visible task
+terminal in the native Windows Herdr App. Use the approved Capacity layout
+as the default cockpit, reuse the repository's existing space, and give
+each task its own tab and one writer in an isolated managed worktree.
+Confirm `layout: capacity` with `"$APP_EXE" status`. Before edits, record
+the machine, space, tab and terminal IDs with the worker's independently
+verified Git identity.
+
+If the App, Capacity layout, or task placement cannot be verified, report
+HOLD before implementation proceeds. A direct authorized native CLI fallback
+requires explicit operator approval and a record of the missing visibility
+and fallback used. DevXKit's public defaults remain available outside this
+opt-in. WorkstationKit owns personal layout, provisioning and private
+restore. Use its runbook for recovery.
+
+At handoff, report native placement, process evidence and task verdict
+separately. After verified task closure, close only the task terminal you
+own. Leave it open when closure or ownership is uncertain.
+
 ## Operator-owned launch profile
 
 Use the existing project space, one visible task tab and one authorized writer
@@ -74,9 +96,8 @@ implicit escalation. Denied operations remain failures. Keep one writer per work
 governance and exact-SHA gates. Escalation, implicit paid fallback and Cursor
 IDE are outside this profile. A permission blocker goes to the operator as
 HOLD. The operator owns the selection and WorkstationKit owns personal client
-configuration and provisioning. Use the authorized native CLI directly when
-App observation is unavailable. Legacy `devxkit herdr cockpit` commands
-retain their separate TUI session selection.
+configuration and provisioning. Follow the explicit personal policy above
+when native observation is required.
 
 Quota stays unknown in the Herdr snapshot. Use the existing
 `devxkit agent usage quota` inventory for supported provider evidence and

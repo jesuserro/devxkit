@@ -27,5 +27,10 @@ Current workflow for the public DevXKit release. Applies to a task authorized fo
    task branches/worktrees after checking ownership and cleanliness, and report
    evidence, limitations and residual work. Stop at the agreed checkpoint.
 
+For tasks using [native Herdr observation](../herdr-native-observation.md),
+report placement, verified worker closure and task verdict separately.
+Close only the owned task terminal after closure is verified, subject to the
+agreed stop boundary.
+
 DevXKit CI: full locked native validation and wheel smoke on PR; lightweight
 sentinel on main. Historical DIL wakeup was removed, not replaced with a no-op.
