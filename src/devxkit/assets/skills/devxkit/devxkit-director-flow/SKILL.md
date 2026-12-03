@@ -114,9 +114,11 @@ Three separate claims, never merged:
 | **Log-only** | a bounded tail of an exact native session log; no liveness, no exit status |
 | **Task PASS** | exit evidence + Git state + native tests + (when applicable) exact-SHA CI |
 
-When authorized and the native Herdr App is available, use a visible task
-tab in the existing project space. Assign one isolated managed worktree per
-worker. Record the machine, space, tab and terminal IDs. App layout and Core
+When the operator explicitly opts in, require native Windows Herdr App
+visibility for every implementation. Use the approved Capacity layout by
+default and give each task its own visible tab in the existing repository
+space. Follow the preflight and fallback in `references/herdr-observation.md`.
+Assign one isolated managed worktree per worker. Record the machine, space, tab and terminal IDs. App layout and Core
 terminal cwd describe the visible terminal and its launch context. Core may
 resolve the canonical main checkout while the worker uses a managed linked
 worktree. Require the worker to report its actual cwd, worktree root, Git
@@ -142,18 +144,9 @@ Both choices retain one writer per worktree, repository governance and
 exact-SHA gates; full access is not the public default. Privilege escalation, implicit
 paid fallback and Cursor IDE are outside the profile. Report denied operations
 that block delivery as HOLD. WorkstationKit owns personal client config.
-If App is unavailable, use the authorized native agent CLI in the assigned
-worktree. DevXKit's public launch defaults stay the same.
-
-For explicitly selected legacy TUI observation, use bounded observers (`references/herdr-observation.md`).
-Preflight **requires** resolving and recording the one canonical Herdr server
-session; bind every supported headless worker with `herdr cockpit observe`
-right after launch (exact session id and cwd) and verify the returned
-workspace/tab; a human `tail` command is only a reported fallback. At the final
-gate, after verified task closure, prune your own idle observers with
-`herdr cockpit cleanup` (dry-run first); a timeout never proves success.
-No PKC, no DIL, no DevXKit-owned MCP, no callback markers. Observers never
-decide completion.
+If required visibility is unavailable, report HOLD. A fallback needs
+explicit operator approval and must be recorded. After verified task closure,
+clean up only the owned task terminal.
 
 ## 10. Privacy
 

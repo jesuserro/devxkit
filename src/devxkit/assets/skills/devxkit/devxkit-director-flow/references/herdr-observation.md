@@ -1,10 +1,37 @@
-# Herdr observation for Directors
+# Native Herdr observation for Directors
 
-Herdr is the native cockpit. DevXKit adds read-only/bounded helpers only; it
-does not own Herdr, start a server, or run agents. Details, precedence and
-local setup: `docs/herdr-cockpit.md`.
+This procedure applies when the operator explicitly opts into native Windows
+Herdr App visibility for implementation. WorkstationKit owns the approved
+Capacity layout, provisioning and private restore. Use the existing repository
+space and a dedicated task tab. Assign one authoritative writer to an isolated
+managed worktree.
 
-## Required at preflight: one canonical Herdr server
+Before proceeding, verify Capacity through the App and use
+`devxkit herdr native-observe` (available in v1.12.0) to verify native task
+placement. Record the machine, space, tab and terminal IDs. Have the worker
+independently verify its worktree and starting Git identity before edits.
+Core's terminal cwd can refer to the launch checkout. App activity labels
+describe reported activity. Independently verify process identity and exit
+before making process claims, and use the exact Git diff and applicable
+validation gates for the task verdict.
+
+If required visibility cannot be verified, report HOLD with the missing
+evidence. Proceed via an authorized native CLI fallback only with explicit
+operator approval and record the visibility gap and fallback. The public
+workflow keeps its ordinary launch defaults.
+
+After verified task closure, close only the owned task terminal. Leave it
+open if ownership or closure is uncertain. For command examples and evidence
+fields, see `docs/herdr-native-observation.md` in the DevXKit repository.
+
+## Legacy TUI observation only by explicit opt-in
+
+The following procedures apply only when the operator explicitly selects
+legacy TUI observation for a task outside the native Windows App policy.
+They use a separate Herdr server session. See `docs/herdr-cockpit.md` for
+local setup and command details.
+
+### Required at preflight: one canonical Herdr server
 Resolve the user's one canonical Herdr server before launching any worker and
 record it in the private checkpoint (see `continuity.md`). Precedence:
 `--session NAME` > `$DEVXKIT_HERDR_SESSION` > `[herdr] session` in the local
@@ -16,7 +43,7 @@ asked. Use the same session for every `panes`, `observe`, `reconcile` and
 `cleanup` call. Pass `--session` explicitly when the record and the
 environment could disagree.
 
-## At launch: bind each supported worker
+### At launch: bind each supported worker
 Immediately after launching a headless Codex, Claude or OpenCode worker, run
 `devxkit herdr cockpit observe --agent codex|claude|opencode --agent-session
 FULL_ID --cwd EXACT_WORKTREE [--issue N]` (**log-only** bounded tail: no PID,
@@ -34,7 +61,7 @@ deterministic (agent, session-key) identity, so a second worker never reuses
 or interrupts the first worker's tab, and a repeat of the same binding reuses
 the same tab instead of duplicating it.
 
-## Rules
+### Rules
 - One bounded observer per task, normally 3600 seconds (the default and
   maximum). Repeat the same command after expiry to reuse the verified idle
   tab; do not duplicate or automatically restart observers.
@@ -43,7 +70,7 @@ the same tab instead of duplicating it.
 - Never type into or close panes you do not own; preserve human panes.
 - Not used: PKC, DIL, callback markers, a DevXKit MCP server.
 
-## Labels
+### Labels
 Workspace = one per canonical Git family; label is the user's configured
 compact alias when one is bound to that exact canonical checkout, else a
 generic `DXK repo <name> <identity>`. Tab = `<agent>[ #issue] <key6>`. Labels
@@ -53,7 +80,7 @@ workspace to its alias after collision checks; it never touches human or
 legacy `DXK observe …` workspaces. Existing tabs without verified ownership
 (for example after a Herdr restart) are left untouched, never duplicated.
 
-## Lifecycle at the final gate
+### Lifecycle at the final gate
 Close observers only after task closure is verified (exit evidence, native
 gate, exact-head CI, merge/closure as applicable). The verified procedure:
 
