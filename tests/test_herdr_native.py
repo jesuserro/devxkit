@@ -51,8 +51,9 @@ def app_listing(monkeypatch):
     return payload
 
 
-@pytest.mark.usefixtures("app_listing")
-def test_native_app_cli_reports_labels_and_unknowns():
+@pytest.mark.parametrize("state", ["idle", "done"])
+def test_native_app_cli_reports_labels_and_unknowns(app_listing, state):
+    app_listing["spaces"][0]["tabs"][0]["terminals"][0]["status"] = state
     result = CliRunner().invoke(
         app, ["herdr", "native-observe", "--app-exe", str(APP), "--machine", "wsl"]
     )
@@ -63,7 +64,7 @@ def test_native_app_cli_reports_labels_and_unknowns():
     assert terminal["space"]["id"] == "wsl/sp1"
     assert terminal["tab"]["id"] == "wsl/tb1"
     assert terminal["reported_agent"] == "codex"
-    assert terminal["reported_state"] == "idle"
+    assert terminal["reported_state"] == state
     assert terminal["agent_process"] is None
     assert terminal["task_result"] == "unknown"
     assert snapshot["quota"]["status"] == snapshot["core"]["status"] == "unknown"
@@ -71,7 +72,8 @@ def test_native_app_cli_reports_labels_and_unknowns():
 
 
 @pytest.mark.usefixtures("app_listing")
-def test_native_core_git_is_terminal_evidence(tmp_path, monkeypatch):
+@pytest.mark.parametrize("core_reports_linked", [False, True])
+def test_native_core_git_is_terminal_evidence(tmp_path, monkeypatch, core_reports_linked):
     repo = tmp_path / "repo"
     worktree = tmp_path / "worker"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -96,18 +98,27 @@ def test_native_core_git_is_terminal_evidence(tmp_path, monkeypatch):
     )
     head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
 
+    terminal_cwd = worktree if core_reports_linked else repo
+    branch = subprocess.check_output(
+        ["git", "-C", str(terminal_cwd), "branch", "--show-current"], text=True
+    ).strip()
+
     def read_core(endpoint):
         assert endpoint == CORE
-        return {"t7": {"cwd": str(worktree)}}
+        return {"t7": {"cwd": str(terminal_cwd), "pid": 42, "status": {"state": "done"}}}
 
     monkeypatch.setattr(native, "read_core", read_core)
     result = native.observe_native(APP, "wsl", CORE, "t7")
+    (terminal,) = result["terminals"]
+    assert result["core"]["cwd"] == str(terminal_cwd)
+    assert terminal["agent_process"] is None
+    assert terminal["task_result"] == "unknown"
     assert result["core"]["git"] == {
-        "worktree": str(worktree),
+        "worktree": str(terminal_cwd),
         "common_dir": str(repo / ".git"),
-        "linked_worktree": True,
+        "linked_worktree": core_reports_linked,
         "head": head,
-        "branch": "worker",
+        "branch": branch,
         "source": "local git at Core-reported terminal cwd",
     }
 

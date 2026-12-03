@@ -22,28 +22,67 @@ auto-start path in `hc`. Use the Windows App's machine column to select the
 machine. The separate Windows `hc.exe machine ls` and App `status` commands
 are outside this snapshot.
 
-Core contributes its terminal cwd, with canonical local Git worktree root,
-common dir, linked worktree flag, branch and HEAD where resolvable. The
-App's space folder can be the project checkout while the worker is in an
-isolated managed worktree. Core can also report the project checkout for that
-terminal. Confirm the worker's actual cwd and Git identity from the worker.
-A terminal status, including idle or done, carries no task verdict. Missing
-or ambiguous selections and unavailable or malformed native replies exit 3
-with HOLD. Optional fields without evidence are null or unknown. The JSON
-includes local paths and layout names. Use it locally and redact before sharing.
+## Evidence for a worker handoff
 
-Use existing project spaces with a visible task tab and one authorized worker
-per isolated managed worktree. Use the native agent CLI directly when App
-observation is unavailable. Legacy `devxkit herdr cockpit` commands retain
-their separate TUI session selection. WorkstationKit owns provisioning.
+| Evidence | What it establishes |
+| --- | --- |
+| App space, tab, and terminal IDs | Where the terminal is visible. The space folder and tab title are launch context and UI metadata. |
+| Core `cwd` and `git` | Git identity at the terminal's reported cwd. Core can report the launch checkout even while the worker is in a linked worktree. |
+| Worker-reported Git evidence | Exact cwd, worktree root, Git common dir, branch or detached state, assigned base SHA, observed starting HEAD, and current HEAD. Verify against the assignment before edits and check the final Git state at handoff. |
+| App `reported_agent` and `reported_state` | Native labels. `idle` and `done` describe reported activity. |
+| Process identity | Requires independent evidence tying the worker session to a process, such as a verified PID and start time. App labels and terminal IDs carry no such proof. |
+| Task verdict | Requires verified worker closure, the scoped diff and native validation for the exact HEAD, plus exact-SHA hosted checks when required. |
+
+During #45 dogfood, App located the visible task tab and Core reported the
+canonical main checkout for its terminal. The worker independently verified
+its own cwd inside a managed linked worktree. The observer publishes terminal
+Git evidence under `core.git` and leaves `agent_process` null and
+`task_result` unknown. Missing or ambiguous selections and unavailable or
+malformed native replies exit 3 with HOLD. The JSON includes local paths and
+layout names. Use it locally and redact before sharing.
+
+## Operator-owned launch profile
+
+Use the existing project space, one visible task tab and one authorized writer
+per isolated managed worktree. Initial interactive launches in the #45 dogfood
+prompted because their approval policy at launch was interactive. The operator
+subsequently chose an autonomous profile for future launches in this environment.
+Set that choice explicitly at launch. DevXKit's public defaults stay the same.
+
+For the installed Codex CLI 0.170.0, `codex --version` and `codex --help`
+confirmed `--cd`, `--sandbox workspace-write`, and
+`--ask-for-approval never` for interactive launch. For an already assigned
+managed worktree, the operator can use:
+
+```bash
+codex --cd "$WORKTREE" --sandbox workspace-write --ask-for-approval never
+```
+
+The same help lists `--worktree` for allocating a new managed worktree and
+`--profile NAME` for layering an operator's named client configuration. Use
+`--worktree` only when assigning a newly allocated worktree. Verify the
+installed client and entry point before using flags. In 0.170.0,
+`codex exec --help` does not list the interactive approval flag. The example
+was verified against installed help without launching a worker.
+
+The autonomous profile leaves the workspace sandbox in force and returns
+denied operations as failures. Keep one writer per worktree, repository
+governance and exact-SHA gates. Escalation, implicit paid fallback and Cursor
+IDE are outside this profile. A permission blocker goes to the operator as
+HOLD. The operator owns the selection and WorkstationKit owns personal client
+configuration and provisioning. Use the authorized native CLI directly when
+App observation is unavailable. Legacy `devxkit herdr cockpit` commands
+retain their separate TUI session selection.
 
 Quota stays unknown in the Herdr snapshot. Use the existing
 `devxkit agent usage quota` inventory for supported provider evidence and
 retain its per-window timestamps, sources and unknown or stale status. An
 opt-in exchange needs a stable, documented, versioned snapshot contract and
-an explicit producer and freshness policy. Track provider coverage under
-[#37]. This increment reads no credential stores, browser tokens or private
-Herdr shared state and makes no model requests.
+an explicit producer and freshness policy. Pi is a client whose quota
+evidence comes from its configured provider or account. Keep unknown or stale
+provider evidence as reported. Track provider coverage under [#37]. This
+increment reads no credential stores, browser tokens or private Herdr shared
+state and makes no model requests.
 
 [core]: https://github.com/herdrdev/herdr-core/blob/v0.1.23/schema/README.md
 [#37]: https://github.com/jesuserro/devxkit/issues/37
