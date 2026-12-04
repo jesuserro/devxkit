@@ -11,8 +11,8 @@ GitHub Actions, not a workflow engine, and its result is never a hosted check.
 |---------|--------|
 | `devxkit ci plan [--expected-head SHA] [--base SHA --selective] [--json]` | Read-only. Lists the commands that would run, how each would be executed, any blockers, and — with `--base SHA --selective` — the changed-path impact decision (subset or full fallback, with reasons). Exit 1 when not ready; exit 2 when the selective request itself is refused. |
 | `devxkit ci run --expected-head SHA [--timeout-seconds N] [--evidence-dir DIR] [--base SHA --selective] [--json]` | Runs the commands and writes private evidence. Commands may create project artifacts. With `--base SHA --selective`, runs only the commands the committed impact contract selects (full fallback on any ambiguity). |
-| `devxkit ci plan --recover-from RUN_ID --expected-head SHA [--evidence-dir DIR] [--json]` | Read-only verification of the original receipt and logs. Lists the steps eligible for reuse and the steps that would execute. |
-| `devxkit ci recover RUN_ID --expected-head SHA [--timeout-seconds N] [--evidence-dir DIR] [--json]` | Rechecks the recovery decision, executes its suffix sequentially, and writes a new composite receipt. |
+| `devxkit ci plan --recover-from RUN_ID --expected-head SHA [--tree-equivalent] [--evidence-dir DIR] [--json]` | Verifies the source receipt and logs, then lists the verified prefix and the commands that would execute. Read-only. |
+| `devxkit ci recover RUN_ID --expected-head SHA [--tree-equivalent] [--timeout-seconds N] [--evidence-dir DIR] [--json]` | Rechecks the recovery decision, executes its suffix sequentially, and writes a new composite receipt. |
 | `devxkit ci status [--run-id ID] [--evidence-dir DIR] [--json]` | Read-only. Shows the latest (or named) evidence and whether it matches the current HEAD. Exit 0 only for a complete local **full-gate** PASS at the current HEAD; selective and composite evidence exit 1. |
 
 Exit codes for `run`: `0` pass (a selective run exits 0 only when its
@@ -217,8 +217,67 @@ receipt uses `kind: "local_ci_composite"` and `mode: "composite"`, with
 describes the completed recovery at the time it ran. `status` displays it as
 historical coverage and exits 1. Delivery, workers and local CI events continue
 to require single-run evidence for a full local PASS. Hosted checks remain
-independent. Selective, legacy, and composite receipts cannot be recovery
-sources. Cross-commit reuse is outside this contract.
+independent. Selective, unsealed, and composite receipts cannot be recovery
+sources.
+
+### Tree-equivalent recovery after a metadata-only amend
+
+Use this when an authorized commit amend changes the SHA without changing the
+checked-out files. For example, GitHub can reject a push with GH007 when the
+author email would expose a private address. Before the original full run,
+commit `metadata_independent = true` in each existing
+`[[devxkit.agent.validation.recovery.steps]]` entry whose result is independent
+of the commit SHA, author and committer identity, message, timestamps, signature,
+Git history, refs and reflogs. For example, a deterministic build reading only
+the committed tree and declared resources can qualify.
+
+```toml
+[[devxkit.agent.validation.recovery.steps]]
+index = 1
+inputs = ["build.py", ".ci-cache/build-options.json"]
+outputs = [".ci-cache/build.json"]
+tools = ["python3"]
+retry_safe = true
+metadata_independent = true
+```
+
+Omit the field or set it to `false` for checks that inspect Git metadata or
+whose independence is unknown. A SHA-stamping build, signature verification,
+or a commit-message check must execute again. Every step from the first
+ineligible step onward also executes, even if a later step is eligible on its
+own. The same file, runtime, environment and log checks apply. The original
+successful proof-enabled full run discards child output as described above.
+
+```bash
+devxkit ci run --expected-head "$old_sha" --evidence-dir "$evidence_dir" --json
+# Record run_id. After the operator's metadata-only amend, resolve new_sha.
+devxkit ci plan --recover-from "$run_id" --tree-equivalent \
+  --expected-head "$new_sha" --evidence-dir "$evidence_dir" --json
+devxkit ci recover "$run_id" --tree-equivalent \
+  --expected-head "$new_sha" --evidence-dir "$evidence_dir" --json
+```
+
+- Both commits must exist locally, differ in SHA, and have identical Git trees
+  and ordered parents. The same clean worktree, Git repository, named branch
+  and committed validation configuration are required. The source and target
+  snapshots permit the checked-out branch tip to move from the source to the
+  target. Changes to other refs, including tags and remote-tracking refs, block
+  reuse. Shallow history, grafts, replace refs, submodules, and index flags
+  that hide tracked changes are unsupported.
+- The source must have finished successfully in one full run and have a
+  matching receipt seal, intact logs for every command, and a tree-proof
+  snapshot that was stable across the run. v1.15 receipts lack this snapshot
+  and cannot be used across commits. Same-SHA failure recovery retains its
+  existing receipt format and fingerprint checks. DevXKit only checks the
+  resulting Git identity and context. The operator performs any history change.
+- A changed fingerprint ends the reusable prefix. An unverifiable source or
+  target refuses the request before running commands. Use an ordinary
+  `ci run --expected-head "$new_sha"` for fresh single-run evidence.
+  A successful recovery records local composite coverage at the exact target,
+  even when it reuses all steps or has to execute all of them. The receipt
+  records both SHAs and trees, the source receipt digest, and the reuse and
+  execution decision. Hosted checks and exact-target single-run gates still
+  require their own evidence.
 
 ## What a local PASS means
 

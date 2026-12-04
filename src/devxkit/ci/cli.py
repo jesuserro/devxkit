@@ -33,7 +33,14 @@ BaseOption = Annotated[
 ]
 RecoveryOption = Annotated[
     str | None,
-    typer.Option("--recover-from", help="Preview recovery from this exact failed run ID."),
+    typer.Option("--recover-from", help="Preview recovery from an original full run ID."),
+]
+TreeEquivalentOption = Annotated[
+    bool,
+    typer.Option(
+        "--tree-equivalent",
+        help="Opt in to recovery from a sealed successful full run before a metadata-only amend.",
+    ),
 ]
 SelectiveOption = Annotated[
     bool,
@@ -78,21 +85,31 @@ def plan_command(
     base: BaseOption = None,
     selective: SelectiveOption = False,
     recover_from: RecoveryOption = None,
+    tree_equivalent: TreeEquivalentOption = False,
     evidence_dir: EvidenceOption = None,
     as_json: JSON_OUTPUT_OPTION = False,
 ) -> None:
-    """Show what `ci run` would execute. Read-only; runs nothing, writes nothing."""
+    """Preview local CI execution or exact-SHA and tree-equivalent recovery (read-only)."""
     try:
         ws = runner.inspect_workspace(Path.cwd(), expected_head)
     except runner.CiRefusal as error:
         _refuse(error.reasons, as_json)
+        return
+    if tree_equivalent and recover_from is None:
+        _refuse(["tree_equivalent_requires_source: use --recover-from RUN_ID"], as_json)
         return
     if recover_from is not None:
         if expected_head is None or selective or base is not None:
             _refuse(["recovery plan requires --expected-head and the full contract"], as_json)
             return
         try:
-            plan = recovery.plan(ws, evidence_dir, recover_from, runner._child_env()[0])
+            plan = recovery.plan(
+                ws,
+                evidence_dir,
+                recover_from,
+                runner._child_env()[0],
+                tree_equivalent=tree_equivalent,
+            )
         except runner.CiRefusal as error:
             _refuse(error.reasons, as_json)
             return
@@ -100,7 +117,7 @@ def plan_command(
         if as_json:
             echo_json(runner.plan_json(ws, expected_head) | {"mode": "composite", "recovery": data})
         else:
-            typer.echo(f"Recovery at {ws.head} from {recover_from}")
+            typer.echo(f"Recovery at {ws.head} from {recover_from} at {plan.source_head}")
             typer.echo(f"Reuse steps {data['reuse']}; execute steps {data['execute']}")
             typer.echo(plan.reason)
         return
@@ -200,7 +217,7 @@ def run_command(
 
 @app.command("recover")
 def recover_command(
-    source_run_id: Annotated[str, typer.Argument(help="Original failed full run ID.")],
+    source_run_id: Annotated[str, typer.Argument(help="Original full run ID.")],
     expected_head: Annotated[
         str, typer.Option("--expected-head", help="Required exact commit SHA.")
     ],
@@ -209,8 +226,9 @@ def recover_command(
     ] = runner.DEFAULT_TIMEOUT_SECONDS,
     evidence_dir: EvidenceOption = None,
     as_json: JSON_OUTPUT_OPTION = False,
+    tree_equivalent: TreeEquivalentOption = False,
 ) -> None:
-    """Recover a declared full contract at its original exact HEAD.
+    """Recover exact-SHA failures or use --tree-equivalent after a metadata-only amend.
 
     Exit 0 when the composite covers the full contract, 1 on failure or drift,
     2 on refusal, and 124 on timeout. A completed composite is local coverage.
@@ -222,6 +240,7 @@ def recover_command(
             evidence_base=evidence_dir,
             timeout_seconds=timeout_seconds,
             recover_from=source_run_id,
+            tree_equivalent=tree_equivalent,
         )
     except runner.CiRefusal as error:
         _refuse(error.reasons, as_json, composite=True)
@@ -336,6 +355,10 @@ def render_report(data: dict) -> str:
     lineage = data.get("recovery")
     if isinstance(lineage, dict):
         lines.append(f"source run: {lineage.get('source_run_id')}")
+        if lineage.get("tree_equivalent"):
+            lines.append(
+                f"source HEAD {lineage.get('source_head')}  tree {lineage.get('source_tree')}"
+            )
         lines.append(f"recovery decision: {lineage.get('reason')}")
         if lineage.get("verification"):
             lines.append(str(lineage["verification"]))
