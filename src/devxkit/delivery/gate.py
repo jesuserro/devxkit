@@ -24,12 +24,23 @@ import json
 import re
 import subprocess
 import time
+import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import quote, urlsplit, urlunsplit
 
-from devxkit.agent.github import GitHubCliError, find_open_pr_for_branch, git_root
+from devxkit.agent.github import (
+    GitHubCliError,
+    GitHubRunner,
+    ReadState,
+    find_open_pr_for_branch,
+    git_root,
+    read_github_api,
+    read_github_pages,
+    run_github_read,
+)
 from devxkit.ci.runner import load_latest
 from devxkit.manifest_version import ManifestVersion, discover_manifest_version
 from devxkit.release.core import ReleaseError, ReleaseState, build_release_plan, parse_version
@@ -49,7 +60,7 @@ _FAIL_CONCLUSIONS = frozenset(
     {"failure", "cancelled", "timed_out", "action_required", "startup_failure"}
 )
 
-GhRunner = Callable[[list[str], Path], subprocess.CompletedProcess[str]]
+GhRunner = GitHubRunner
 Sleep = Callable[[float], None]
 
 Verdict = Literal["pass", "hold"]
@@ -85,6 +96,50 @@ class CheckRunSummary:
     started_at: str | None
     html_url: str | None
     app_id: int | None = None
+    source: Literal["check_run", "commit_status"] = "check_run"
+    source_id: int | None = None
+    record_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RequiredCheck:
+    context: str
+    app_id: int | None
+    source: Literal["classic", "ruleset", "declared"]
+    ruleset_id: int | None = None
+    ruleset_source_type: str | None = None
+    ruleset_source: str | None = None
+    strict: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RequiredEvidence:
+    base_branch: str
+    authority: Literal["authoritative", "inferred", "unknown"]
+    classic: ReadState
+    rulesets: ReadState
+    requirements: tuple[RequiredCheck, ...]
+    detail: str | None = None
+    classic_absent: bool = False
+
+    @property
+    def contexts(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(item.context for item in self.requirements))
+
+    @property
+    def apps(self) -> dict[str, int]:
+        return {item.context: item.app_id for item in self.requirements if item.app_id is not None}
+
+
+@dataclass(frozen=True, slots=True)
+class SentinelEvidence:
+    sha: str
+    name: str
+    app_id: int | None
+    evidence: ReadState
+    verdict: SectionVerdict
+    detail: str
+    runs: tuple[CheckRunSummary, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,13 +184,16 @@ class DeliveryGateReport:
     reasons: tuple[str, ...] = field(default_factory=tuple)
     unverified: tuple[str, ...] = field(default_factory=tuple)
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    required_evidence: RequiredEvidence | None = None
+    head_sources: dict[str, ReadState] = field(default_factory=dict)
+    sentinel_evidence: SentinelEvidence | None = None
 
 
 # --------------------------------------------------------------------- io
 
 
 def _run(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, cwd=cwd, check=False, capture_output=True, text=True)
+    return run_github_read(argv, cwd)
 
 
 def _sleep(seconds: float) -> None:
@@ -180,8 +238,8 @@ def _resolve_pr_number(
         return None, "no PR selected: pass --pr or --branch (detached HEAD has no branch)"
     try:
         found = find_open_pr_for_branch(root, target)
-    except GitHubCliError as error:
-        return None, f"unable to list PRs for branch {target!r}: {error}"
+    except (GitHubCliError, OSError, subprocess.TimeoutExpired):
+        return None, "unable to list open PRs for the selected branch"
     if found is None:
         return None, (
             f"no open PR found for branch {target!r}; pass --pr for a closed or merged PR"
@@ -195,21 +253,23 @@ def _resolve_pr_number(
 def _read_pr_identity(
     run: GhRunner, root: Path, pr_number: int
 ) -> tuple[PrIdentity | None, str | None]:
-    completed = run(
-        [
-            "gh",
-            "pr",
-            "view",
-            str(pr_number),
-            "--json",
-            "number,url,state,isDraft,mergedAt,mergeCommit,baseRefName,baseRefOid,"
-            "headRefName,headRefOid",
-        ],
-        root,
-    )
+    try:
+        completed = run(
+            [
+                "gh",
+                "pr",
+                "view",
+                str(pr_number),
+                "--json",
+                "number,url,state,isDraft,mergedAt,mergeCommit,baseRefName,baseRefOid,"
+                "headRefName,headRefOid",
+            ],
+            root,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None, "gh pr view failed: unavailable"
     if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout).strip().splitlines()
-        return None, "gh pr view failed: " + (detail[0] if detail else "unknown error")
+        return None, "gh pr view failed: unavailable"
     payload = _json(completed.stdout)
     if not isinstance(payload, dict):
         return None, "gh pr view returned invalid JSON"
@@ -217,18 +277,22 @@ def _read_pr_identity(
     if head is None:
         return None, "gh pr view returned no valid 40-character headRefOid"
     number = payload.get("number")
-    if not isinstance(number, int):
+    if type(number) is not int or number != pr_number:
         return None, "gh pr view returned no valid PR number"
     state = payload.get("state")
     merged_at = payload.get("mergedAt")
+    if type(payload.get("isDraft")) is not bool or (
+        (state == "MERGED") != isinstance(merged_at, str)
+    ):
+        return None, "gh pr view returned inconsistent PR state"
     merge = payload.get("mergeCommit")
     merge_oid = _sha(merge.get("oid")) if isinstance(merge, dict) else None
     return (
         PrIdentity(
             number=number,
-            url=payload.get("url") if isinstance(payload.get("url"), str) else None,
+            url=_evidence_url(payload.get("url")),
             state=state if isinstance(state, str) else None,
-            merged=state == "MERGED" or isinstance(merged_at, str),
+            merged=state == "MERGED",
             is_draft=bool(payload.get("isDraft")),
             base_branch=(
                 payload["baseRefName"] if isinstance(payload.get("baseRefName"), str) else None
@@ -245,119 +309,292 @@ def _read_pr_identity(
     )
 
 
-def _read_required_contexts(
-    run: GhRunner, root: Path, base_branch: str
-) -> tuple[tuple[str, ...], dict[str, int], bool, str | None]:
-    """Read required contexts and their explicit source-app restrictions."""
-    completed = run(
-        [
-            "gh",
-            "api",
-            f"repos/{{owner}}/{{repo}}/branches/{base_branch}/protection/required_status_checks",
-        ],
-        root,
+def _policy_entries(raw: object, app_key: str) -> dict[str, int | None]:
+    if not isinstance(raw, list):
+        raise ValueError
+    entries: dict[str, int | None] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError
+        context, app = item.get("context"), item.get(app_key)
+        if not isinstance(context, str) or not context.strip():
+            raise ValueError
+        if app is not None and (type(app) is not int or (app != -1 and app <= 0)):
+            raise ValueError
+        app = app if app != -1 else None
+        if context in entries and entries[context] != app:
+            raise PolicyConflict
+        entries[context] = app
+    return entries
+
+
+class PolicyConflict(ValueError):
+    """The same context has conflicting source identities."""
+
+
+def _classic_entries(payload: object) -> tuple[RequiredCheck, ...]:
+    if not isinstance(payload, dict) or not {"contexts", "checks"}.intersection(payload):
+        raise ValueError
+    raw = payload.get("contexts", [])
+    strict = payload.get("strict")
+    if strict is not None and type(strict) is not bool:
+        raise ValueError
+    if not isinstance(raw, list) or not all(isinstance(item, str) and item.strip() for item in raw):
+        raise ValueError
+    entries = dict.fromkeys(raw) | _policy_entries(payload.get("checks", []), "app_id")
+    return tuple(
+        RequiredCheck(context, app, "classic", strict=strict) for context, app in entries.items()
     )
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout).strip().splitlines()
-        return (
-            (),
-            {},
-            False,
-            (
-                f"required-check contexts unavailable for branch {base_branch!r}: "
-                + (detail[0] if detail else "unknown error")
-            ),
+
+
+def _ruleset_entries(payload: list[Any]) -> tuple[RequiredCheck, ...]:
+    entries: list[RequiredCheck] = []
+    for rule in payload:
+        if not isinstance(rule, dict) or not isinstance(rule.get("type"), str) or not rule["type"]:
+            raise ValueError
+        if rule["type"] in {"workflows", "merge_queue", "code_scanning", "required_deployments"}:
+            raise PolicyConflict
+        if rule["type"] != "required_status_checks":
+            continue
+        params = rule.get("parameters")
+        rule_id = rule.get("ruleset_id")
+        source_type, source = rule.get("ruleset_source_type"), rule.get("ruleset_source")
+        if (
+            not isinstance(params, dict)
+            or type(rule_id) is not int
+            or rule_id <= 0
+            or not isinstance(source_type, str)
+            or not source_type
+            or not isinstance(source, str)
+            or not source
+        ):
+            raise ValueError
+        strict = params.get("strict_required_status_checks_policy")
+        if type(strict) is not bool:
+            raise ValueError
+        entries.extend(
+            RequiredCheck(context, app, "ruleset", rule_id, source_type, source, strict)
+            for context, app in _policy_entries(
+                params.get("required_status_checks"), "integration_id"
+            ).items()
         )
-    payload = _json(completed.stdout)
-    if not isinstance(payload, dict):
-        return (), {}, False, "required_status_checks returned invalid JSON"
-    raw = payload.get("contexts")
-    checks = payload.get("checks")
-    contexts: list[str] = []
-    apps: dict[str, int] = {}
-    if raw is not None:
-        if not isinstance(raw, list) or not all(isinstance(item, str) and item for item in raw):
-            return (), {}, False, "malformed required contexts"
-        contexts.extend(raw)
-    if checks is not None:
-        if not isinstance(checks, list):
-            return (), {}, False, "malformed required check sources"
-        for item in checks:
-            if not isinstance(item, dict):
-                return (), {}, False, "malformed required check source"
-            context, app_id = item.get("context"), item.get("app_id")
-            if not isinstance(context, str) or not context:
-                return (), {}, False, "malformed required check context"
-            if app_id is not None and (type(app_id) is not int or (app_id != -1 and app_id <= 0)):
-                return (), {}, False, "malformed required check app identity"
-            if context in apps and app_id != apps[context]:
-                return (), {}, False, "conflicting required check app identities"
-            if type(app_id) is int and app_id > 0:
-                apps[context] = app_id
-            contexts.append(context)
-    if raw is None and checks is None:
-        return (), {}, False, "required_status_checks returned no context list"
-    return tuple(dict.fromkeys(contexts)), apps, True, None
+    return tuple(dict.fromkeys(entries))
+
+
+def _delivery_config(root: Path) -> dict[str, Any]:
+    try:
+        project = tomllib.loads((root / ".project.toml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return {}
+    devxkit = project.get("devxkit")
+    delivery = devxkit.get("delivery") if isinstance(devxkit, dict) else None
+    return delivery if isinstance(delivery, dict) else {}
+
+
+def read_required_evidence(
+    root: Path, base_branch: str, *, run: GhRunner = _run
+) -> RequiredEvidence:
+    """Combine classic protection and all active rules applicable to the exact branch."""
+    branch = quote(base_branch, safe="")
+    prefix = "repos/{owner}/{repo}"
+    classic = read_github_api(
+        root, f"{prefix}/branches/{branch}/protection/required_status_checks", run=run
+    )
+    rules = read_github_pages(root, f"{prefix}/rules/branches/{branch}", run=run)
+    classic_state, rules_state = classic.state, rules.state
+    classic_entries: tuple[RequiredCheck, ...] = ()
+    rules_entries: tuple[RequiredCheck, ...] = ()
+    classic_absent = (
+        classic_state == "not_found"
+        and isinstance(classic.payload, dict)
+        and classic.payload.get("message")
+        in ("Branch not protected", "Required status checks not enabled")
+    )
+    if classic_state == "not_found" and not classic_absent:
+        ref = read_github_api(root, f"{prefix}/branches/{branch}", run=run)
+        classic_absent = (
+            ref.state == "ok"
+            and isinstance(ref.payload, dict)
+            and ref.payload.get("name") == base_branch
+            and ref.payload.get("protected") is False
+        )
+    if classic_state == "ok":
+        try:
+            classic_entries = _classic_entries(classic.payload)
+        except PolicyConflict:
+            classic_state = "ambiguous"
+        except ValueError:
+            classic_state = "malformed"
+    if rules_state == "ok":
+        try:
+            rules_entries = _ruleset_entries(rules.payload)
+        except PolicyConflict:
+            rules_state = "ambiguous"
+        except ValueError:
+            rules_state = "malformed"
+
+    entries = classic_entries + rules_entries
+    pinned: dict[str, int] = {}
+    conflict = False
+    for item in entries:
+        if item.app_id is not None:
+            conflict |= pinned.setdefault(item.context, item.app_id) != item.app_id
+    if (classic_state == "ok" or classic_absent) and rules_state == "ok" and not conflict:
+        return RequiredEvidence(
+            base_branch,
+            "authoritative",
+            classic_state,
+            rules_state,
+            entries,
+            classic_absent=classic_absent,
+        )
+    detail = (
+        "required-check contexts unavailable: conflicting required source apps"
+        if conflict
+        else f"required-check contexts unavailable: classic={classic_state}, rulesets={rules_state}"
+    )
+    fallback = _delivery_config(root).get("fallback")
+    if isinstance(fallback, dict) and fallback.get("base_branch") == base_branch:
+        contexts = fallback.get("required_contexts")
+        if (
+            isinstance(contexts, list)
+            and contexts
+            and all(isinstance(item, str) and item.strip() for item in contexts)
+        ):
+            inferred = tuple(
+                RequiredCheck(item, None, "declared") for item in dict.fromkeys(contexts)
+            )
+            return RequiredEvidence(
+                base_branch,
+                "inferred",
+                classic_state,
+                rules_state,
+                entries + inferred,
+                detail,
+                classic_absent,
+            )
+    return RequiredEvidence(
+        base_branch, "unknown", classic_state, rules_state, entries, detail, classic_absent
+    )
+
+
+def _evidence_url(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parts = urlsplit(value)
+        if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+            return None
+        return urlunsplit(parts._replace(query="", fragment=""))
+    except ValueError:
+        return None
 
 
 def _read_check_runs(
     run: GhRunner, root: Path, sha: str
-) -> tuple[tuple[CheckRunSummary, ...], str | None]:
-    completed = run(
-        ["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs"],
+) -> tuple[tuple[CheckRunSummary, ...], ReadState]:
+    result = read_github_pages(
         root,
+        f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?filter=latest",
+        items_key="check_runs",
+        run=run,
     )
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout).strip()
-        return (), f"check-runs unavailable for {sha[:12]}: {detail[:200]}"
-    payload = _json(completed.stdout)
-    raw = payload.get("check_runs") if isinstance(payload, dict) else None
-    if not isinstance(raw, list):
-        return (), f"check-runs returned invalid JSON for {sha[:12]}"
-    total = payload.get("total_count")
-    if type(total) is not int or total != len(raw):
-        return (), f"incomplete check-runs response for {sha[:12]}"
+    if result.state != "ok":
+        return (), result.state
     runs: list[CheckRunSummary] = []
-    for item in raw:
+    seen: set[int] = set()
+    for item in result.payload:
         if not isinstance(item, dict):
-            continue
-        name = item.get("name")
-        if not isinstance(name, str) or not name:
-            continue
+            return (), "malformed"
+        name, record_id = item.get("name"), item.get("id")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or type(record_id) is not int
+            or record_id <= 0
+            or not isinstance(item.get("status"), str)
+            or (item.get("conclusion") is not None and not isinstance(item["conclusion"], str))
+        ):
+            return (), "malformed"
+        if record_id in seen:
+            return (), "incomplete"
+        seen.add(record_id)
         if item.get("head_sha") != sha:
-            return (), f"check-run revision mismatch for {sha[:12]}"
+            return (), "ambiguous"
         app = item.get("app")
         app_id = app.get("id") if isinstance(app, dict) else None
+        if app_id is not None and (type(app_id) is not int or app_id <= 0):
+            return (), "malformed"
         runs.append(
             CheckRunSummary(
                 name=name,
-                status=item.get("status") if isinstance(item.get("status"), str) else None,
-                conclusion=(
-                    item.get("conclusion") if isinstance(item.get("conclusion"), str) else None
-                ),
-                started_at=(
-                    item.get("started_at") if isinstance(item.get("started_at"), str) else None
-                ),
-                html_url=item.get("html_url") if isinstance(item.get("html_url"), str) else None,
-                app_id=app_id if type(app_id) is int else None,
+                status=item["status"],
+                conclusion=item.get("conclusion"),
+                started_at=item.get("started_at")
+                if isinstance(item.get("started_at"), str)
+                else None,
+                html_url=_evidence_url(item.get("html_url")),
+                app_id=app_id,
+                source_id=app_id,
+                record_id=record_id,
             )
         )
-    return tuple(runs), None
+    return tuple(runs), "ok"
+
+
+def _read_commit_statuses(
+    run: GhRunner, root: Path, sha: str
+) -> tuple[tuple[CheckRunSummary, ...], ReadState]:
+    result = read_github_pages(
+        root,
+        f"repos/{{owner}}/{{repo}}/commits/{sha}/status",
+        items_key="statuses",
+        expected_sha=sha,
+        run=run,
+    )
+    if result.state != "ok":
+        return (), result.state
+    statuses: list[CheckRunSummary] = []
+    seen: set[int] = set()
+    for item in result.payload:
+        if not isinstance(item, dict):
+            return (), "malformed"
+        context, state, record_id = item.get("context"), item.get("state"), item.get("id")
+        if (
+            not isinstance(context, str)
+            or not context.strip()
+            or state not in ("success", "failure", "error", "pending")
+            or type(record_id) is not int
+            or record_id <= 0
+        ):
+            return (), "malformed"
+        if record_id in seen:
+            return (), "incomplete"
+        seen.add(record_id)
+        creator = item.get("creator")
+        creator_id = creator.get("id") if isinstance(creator, dict) else None
+        statuses.append(
+            CheckRunSummary(
+                context,
+                "in_progress" if state == "pending" else "completed",
+                "failure" if state == "error" else state,
+                None,
+                None,
+                source="commit_status",
+                source_id=creator_id if type(creator_id) is int else None,
+                record_id=record_id,
+            )
+        )
+    return tuple(statuses), "ok"
 
 
 # ------------------------------------------------------------- evaluation
 
 
-def _latest_run(runs: tuple[CheckRunSummary, ...]) -> CheckRunSummary | None:
-    if not runs:
-        return None
-    return max(runs, key=lambda item: (item.started_at or "", item.name))
-
-
 def _classify(run: CheckRunSummary | None) -> tuple[SectionVerdict, str]:
     """One check run at one exact revision; missing is never a pass."""
     if run is None:
-        return "missing", "no check run at this exact revision"
+        return "missing", "no matching check run or status at this exact revision"
     if run.status == "completed" and run.conclusion in _PASS_CONCLUSIONS:
         return "pass", f"conclusion {run.conclusion} at this exact revision"
     if run.conclusion in _FAIL_CONCLUSIONS:
@@ -374,18 +611,34 @@ def _evaluate_contexts(
 ) -> tuple[tuple[ContextVerdict, ...], SectionVerdict]:
     if not contexts:
         return (), "unknown"
-    by_name: dict[str, tuple[CheckRunSummary, ...]] = {}
+    by_name: dict[str, list[CheckRunSummary]] = {}
     for run in runs:
-        by_name.setdefault(run.name, ())
-        by_name[run.name] += (run,)
+        by_name.setdefault(run.name, []).append(run)
     verdicts = []
     for context in contexts:
-        candidates = by_name.get(context, ())
-        if context in apps:
-            candidates = tuple(item for item in candidates if item.app_id == apps[context])
-        verdict, detail = _classify(_latest_run(candidates))
-        if context in apps:
-            detail += f"; required source app {apps[context]}"
+        candidates = by_name.get(context, [])
+        checks = [item for item in candidates if item.source == "check_run"]
+        statuses = [item for item in candidates if item.source == "commit_status"]
+        app_id = apps.get(context)
+        if app_id is not None:
+            checks = [item for item in checks if item.app_id == app_id]
+        if len(checks) > 1 or len(statuses) > 1:
+            verdict, detail = "unknown", "multiple candidates for the same required context"
+        elif statuses and app_id is not None:
+            verdict, detail = "unknown", "legacy status cannot establish the required app identity"
+        elif checks and statuses:
+            check_verdict, check_detail = _classify(checks[0])
+            status_verdict, status_detail = _classify(statuses[0])
+            verdict = (
+                check_verdict
+                if check_verdict != "pass" and status_verdict != "fail"
+                else status_verdict
+            )
+            detail = f"check run: {check_detail}; commit status: {status_detail}"
+        else:
+            verdict, detail = _classify(next(iter(checks + statuses), None))
+        if app_id is not None:
+            detail += f"; required source app {app_id}"
         verdicts.append(ContextVerdict(context=context, verdict=verdict, detail=detail))
     overall: SectionVerdict = "pass"
     for item in verdicts:
@@ -395,6 +648,47 @@ def _evaluate_contexts(
         if overall == "pass" and item.verdict != "pass":
             overall = item.verdict
     return tuple(verdicts), overall
+
+
+def read_sentinel_evidence(
+    root: Path, sha: str, *, name: str | None = None, run: GhRunner = _run
+) -> SentinelEvidence:
+    """Evaluate one check-run canary at an exact integrated SHA."""
+    configured = _delivery_config(root).get("sentinel")
+    config = configured if isinstance(configured, dict) else {}
+    configured_name = config.get("name", DEFAULT_SENTINEL_CHECK)
+    selected = name if name is not None else configured_name
+    if not isinstance(selected, str) or not selected.strip():
+        return SentinelEvidence(
+            sha, DEFAULT_SENTINEL_CHECK, None, "malformed", "unknown", "invalid sentinel name", ()
+        )
+    app = config.get("app_id") if selected == configured_name else None
+    if app is not None and (type(app) is not int or app <= 0):
+        return SentinelEvidence(
+            sha, selected, None, "malformed", "unknown", "invalid sentinel app ID", ()
+        )
+    if _sha(sha) is None:
+        return SentinelEvidence(
+            sha, selected, app, "malformed", "unknown", "invalid integrated SHA", ()
+        )
+    runs, state = _read_check_runs(run, root, sha)
+    if state != "ok":
+        return SentinelEvidence(sha, selected, app, state, "unknown", f"check-runs: {state}", ())
+    candidates = tuple(
+        item for item in runs if item.name == selected and (app is None or item.app_id == app)
+    )
+    if len(candidates) > 1:
+        return SentinelEvidence(
+            sha,
+            selected,
+            app,
+            "ambiguous",
+            "unknown",
+            "multiple sentinel check runs at this revision",
+            runs,
+        )
+    verdict, detail = _classify(next(iter(candidates), None))
+    return SentinelEvidence(sha, selected, app, state, verdict, detail, runs)
 
 
 def _build_release_section(root: Path) -> dict[str, Any]:
@@ -514,7 +808,7 @@ def build_delivery_gate_report(
     *,
     pr_number: int | None = None,
     branch: str | None = None,
-    sentinel: str = DEFAULT_SENTINEL_CHECK,
+    sentinel: str | None = None,
     query_release: bool = False,
     wait: bool = False,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
@@ -540,31 +834,36 @@ def build_delivery_gate_report(
             f"{MAX_INTERVAL_SECONDS:.0f} seconds"
         )
 
+    sentinel_name = sentinel if sentinel is not None else DEFAULT_SENTINEL_CHECK
     resolved, problem = _resolve_pr_number(root, pr_number, branch)
     if resolved is None:
-        return _hold_report(root, pr_number, sentinel, (problem or "no PR selected",))
+        return _hold_report(root, pr_number, sentinel_name, (problem or "no PR selected",))
     pr, problem = _read_pr_identity(run, root, resolved)
     if pr is None:
-        return _hold_report(root, resolved, sentinel, (problem or "PR identity unavailable",))
+        return _hold_report(root, resolved, sentinel_name, (problem or "PR identity unavailable",))
 
     reasons: list[str] = []
     unverified: list[str] = []
     warnings: list[str] = []
 
     attempts = 1
-    required: tuple[str, ...] = ()
-    required_known: bool | None = None
-    required_apps: dict[str, int] = {}
-    required_detail: str | None = None
+    required_evidence: RequiredEvidence | None = None
+    head_sources: dict[str, ReadState] = {}
     head_runs: tuple[CheckRunSummary, ...] = ()
-    head_problem: str | None = None
-    head_overall: SectionVerdict = "unknown"
+    required: tuple[str, ...] = ()
+    required_apps: dict[str, int] = {}
+    identity_stable = False
     while True:
-        required, required_apps, required_known, required_detail = _read_required_contexts(
-            run, root, pr.base_branch or "main"
-        )
-        head_runs, head_problem = _read_check_runs(run, root, pr.head)
+        if pr.base_branch and pr.base_oid:
+            required_evidence = read_required_evidence(root, pr.base_branch, run=run)
+            required = required_evidence.contexts
+            required_apps = required_evidence.apps
+        checks, checks_state = _read_check_runs(run, root, pr.head)
+        statuses, statuses_state = _read_commit_statuses(run, root, pr.head)
+        head_runs = checks + statuses
+        head_sources = {"check_runs": checks_state, "commit_statuses": statuses_state}
         _, head_overall = _evaluate_contexts(required, head_runs, required_apps)
+        identity_stable = False
         fresh, fresh_problem = _read_pr_identity(run, root, resolved)
         if fresh is None:
             reasons.append(fresh_problem or "PR identity became unavailable during polling")
@@ -574,28 +873,45 @@ def build_delivery_gate_report(
                 f"PR head changed during polling ({pr.head[:12]} -> {fresh.head[:12]}); "
                 "re-run the gate to bind the new head"
             )
-            pr = fresh
             break
         if fresh.base_branch != pr.base_branch or fresh.base_oid != pr.base_oid:
             reasons.append("PR base changed during polling; re-run the gate to bind the new base")
-            pr = fresh
             break
-        pr = fresh
-        if not wait or head_overall != "pending" or attempts >= max_attempts:
+        if fresh != pr:
+            reasons.append(
+                "PR state or integration identity changed during polling; re-run the gate"
+            )
+            break
+        identity_stable = True
+        if (
+            not wait
+            or head_overall != "pending"
+            or attempts >= max_attempts
+            or required_evidence is None
+            or required_evidence.authority != "authoritative"
+            or any(state != "ok" for state in head_sources.values())
+        ):
             break
         pause(interval_seconds)
         attempts += 1
 
     context_verdicts, head_verdict = _evaluate_contexts(required, head_runs, required_apps)
-    if pr.base_branch is None or pr.base_oid is None:
+    required_known = (
+        required_evidence is not None and required_evidence.authority == "authoritative"
+    )
+    required_detail = required_evidence.detail if required_evidence else None
+    if (
+        not identity_stable
+        or not required_known
+        or any(state != "ok" for state in head_sources.values())
+    ):
+        head_verdict = "unknown"
+    if not pr.base_branch or pr.base_oid is None:
         unverified.append("PR base identity unavailable")
     if required_known is not True:
         unverified.append(required_detail or "required-check contexts are unknown")
     elif not required:
-        reasons.append(
-            "branch protection requires no checks: no hosted gate is enforced on "
-            f"{pr.base_branch or 'main'}"
-        )
+        reasons.append(f"native policy requires no checks on {pr.base_branch or 'main'}")
     for item in context_verdicts:
         if item.verdict == "fail":
             reasons.append(f"required check {item.context!r} failed: {item.detail}")
@@ -603,8 +919,9 @@ def build_delivery_gate_report(
             reasons.append(f"required check {item.context!r}: {item.verdict} — {item.detail}")
         elif item.verdict == "pending":
             unverified.append(f"required check {item.context!r} is pending: {item.detail}")
-    if head_problem is not None:
-        unverified.append(head_problem)
+    for source, state in head_sources.items():
+        if state != "ok":
+            unverified.append(f"{source}: {state}")
     if pr.state not in {"OPEN", "MERGED"}:
         reasons.append(f"PR state is {pr.state!r}: closed without merge")
     elif pr.is_draft and not pr.merged:
@@ -613,27 +930,32 @@ def build_delivery_gate_report(
     integrated_verdict: SectionVerdict = "not_applicable"
     integrated_detail = "not merged: the integrated tree does not exist yet"
     sentinel_runs: tuple[CheckRunSummary, ...] = ()
+    sentinel_evidence: SentinelEvidence | None = None
     if pr.merged:
         if pr.merge_commit is None:
             integrated_verdict = "unknown"
             integrated_detail = "PR is merged but gh reported no valid merge commit SHA"
             unverified.append(integrated_detail)
         else:
-            sentinel_runs, sentinel_problem = _read_check_runs(run, root, pr.merge_commit)
-            if sentinel_problem is not None:
+            sentinel_evidence = read_sentinel_evidence(
+                root, pr.merge_commit, name=sentinel, run=run
+            )
+            sentinel_name = sentinel_evidence.name
+            sentinel_runs = sentinel_evidence.runs
+            integrated_verdict = sentinel_evidence.verdict
+            integrated_detail = sentinel_evidence.detail
+            if integrated_verdict != "pass":
+                reasons.append(
+                    f"integrated tree {pr.merge_commit[:12]} sentinel {sentinel_name!r}: "
+                    f"{integrated_verdict} — {integrated_detail}"
+                )
+            fresh, _ = _read_pr_identity(run, root, resolved)
+            if fresh != pr:
+                identity_stable = False
+                head_verdict = "unknown"
                 integrated_verdict = "unknown"
-                integrated_detail = sentinel_problem
-                unverified.append(sentinel_problem)
-            else:
-                matching = tuple(item for item in sentinel_runs if item.name == sentinel)
-                verdict, detail = _classify(_latest_run(matching))
-                integrated_verdict = verdict
-                integrated_detail = detail
-                if verdict != "pass":
-                    reasons.append(
-                        f"integrated tree {pr.merge_commit[:12]} sentinel {sentinel!r}: "
-                        f"{verdict} — {detail}"
-                    )
+                integrated_detail = "PR identity changed or became unavailable during sentinel read"
+                reasons.append(integrated_detail)
 
     release: dict[str, Any] | None = None
     if query_release:
@@ -662,7 +984,7 @@ def build_delivery_gate_report(
         root=root,
         pr_number=pr.number,
         pr=pr,
-        sentinel_name=sentinel,
+        sentinel_name=sentinel_name,
         required_checks_known=required_known,
         required_contexts=required,
         required_detail=required_detail,
@@ -679,12 +1001,15 @@ def build_delivery_gate_report(
             "attempts_used": attempts,
             "max_attempts": max_attempts,
             "interval_seconds": interval_seconds,
-            "head_stable": not any("PR head changed" in reason for reason in reasons),
+            "head_stable": identity_stable,
         },
         verdict=verdict,
         reasons=tuple(reasons),
         unverified=tuple(unverified),
         warnings=tuple(warnings),
+        required_evidence=required_evidence,
+        head_sources=head_sources,
+        sentinel_evidence=sentinel_evidence,
     )
 
 
@@ -724,11 +1049,13 @@ def build_delivery_gate_json(report: DeliveryGateReport) -> dict[str, Any]:
             "known": report.required_checks_known,
             "contexts": list(report.required_contexts),
             "detail": report.required_detail,
+            "evidence": asdict(report.required_evidence) if report.required_evidence else None,
         },
         "head_checks": {
             "binding": "exact headRefOid",
             "head": None if pr is None else pr.head,
             "verdict": report.head_verdict,
+            "sources": report.head_sources,
             "runs": [
                 {
                     "name": item.name,
@@ -737,8 +1064,15 @@ def build_delivery_gate_json(report: DeliveryGateReport) -> dict[str, Any]:
                     "started_at": item.started_at,
                     "url": item.html_url,
                     "app_id": item.app_id,
+                    "source": item.source,
+                    "source_id": item.source_id,
+                    "record_id": item.record_id,
                 }
                 for item in report.head_runs
+                if item.source == "check_run"
+            ],
+            "statuses": [
+                asdict(item) for item in report.head_runs if item.source == "commit_status"
             ],
             "required_verdicts": [
                 {"context": item.context, "verdict": item.verdict, "detail": item.detail}
@@ -752,6 +1086,7 @@ def build_delivery_gate_json(report: DeliveryGateReport) -> dict[str, Any]:
                 "name": report.sentinel_name,
                 "verdict": report.integrated_verdict,
                 "detail": report.integrated_detail,
+                "evidence": asdict(report.sentinel_evidence) if report.sentinel_evidence else None,
                 "runs": [
                     {"name": item.name, "status": item.status, "conclusion": item.conclusion}
                     for item in report.sentinel_runs
@@ -798,7 +1133,10 @@ def render_delivery_gate(report: DeliveryGateReport) -> str:
         if pr.merged:
             merged = pr.merge_commit[:12] if pr.merge_commit else "unknown"
             lines.append(f"Merged: {merged}")
-    lines.append(f"Required contexts: {', '.join(report.required_contexts) or 'unknown'}")
+    authority = report.required_evidence.authority if report.required_evidence else "unknown"
+    lines.append(
+        f"Required contexts ({authority}): {', '.join(report.required_contexts) or 'unknown'}"
+    )
     for item in report.head_checks:
         lines.append(f"  head check {item.context}: {item.verdict} — {item.detail}")
     lines.append(f"Head verdict: {report.head_verdict}")

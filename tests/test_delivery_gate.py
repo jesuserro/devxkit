@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from typer.testing import CliRunner
 
@@ -104,17 +105,25 @@ class FakeGh:
         if text.startswith("gh pr view"):
             if self.pr_error:
                 return _fail("no pull requests match")
-            return _ok(self.pr)
+            return _pr(self.pr)
         if "required_status_checks" in text:
             if self.contexts_error:
                 return _fail("resource not accessible")
             return _ok(self.contexts)
+        if "/rules/branches/" in text:
+            return _ok([])
+        if "/status?" in text:
+            sha = urlsplit(argv[-1]).path.split("/")[-2]
+            return _ok({"sha": sha, "total_count": 0, "statuses": []})
         if "check-runs" in text:
             sha = argv[-1].split("/")[-2]
             return _ok(
                 {
                     "total_count": len(self.runs.get(sha, [])),
-                    "check_runs": [{"head_sha": sha, **item} for item in self.runs.get(sha, [])],
+                    "check_runs": [
+                        {"head_sha": sha, "id": index, **item}
+                        for index, item in enumerate(self.runs.get(sha, []), 1)
+                    ],
                 }
             )
         raise AssertionError(f"unexpected gh call: {argv}")
@@ -124,7 +133,18 @@ def _fail(stderr: str) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess([], 1, stdout="", stderr=stderr)
 
 
-def _ok(payload: Any) -> subprocess.CompletedProcess[str]:
+def _ok(payload: Any, *, code: int = 200, headers: str = "") -> subprocess.CompletedProcess[str]:
+    import json
+
+    return subprocess.CompletedProcess(
+        [],
+        int(code != 200),
+        stdout=f"HTTP/2.0 {code} Status\n{headers}\n{json.dumps(payload)}",
+        stderr="",
+    )
+
+
+def _pr(payload: Any) -> subprocess.CompletedProcess[str]:
     import json
 
     return subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
@@ -240,7 +260,7 @@ def test_pr_head_change_during_polling_holds(tmp_path: Path) -> None:
         if " ".join(argv).startswith("gh pr view"):
             reads.append(1)
             if len(reads) > 1:
-                return _ok(moved)
+                return _pr(moved)
         return fake(argv, cwd)
 
     report = build_delivery_gate_report(
@@ -518,7 +538,7 @@ def test_base_change_during_read_holds(tmp_path: Path) -> None:
         if " ".join(argv).startswith("gh pr view"):
             reads += 1
             if reads > 1:
-                return _ok({**PR_OPEN, "baseRefOid": OTHER})
+                return _pr({**PR_OPEN, "baseRefOid": OTHER})
         return fake(argv, cwd)
 
     report = build_delivery_gate_report(root, pr_number=7, runner=scripted)
@@ -542,3 +562,256 @@ def test_incomplete_check_runs_hold(tmp_path: Path) -> None:
         return fake(argv, cwd)
 
     assert build_delivery_gate_report(root, pr_number=7, runner=scripted).verdict == "hold"
+
+
+def _ruleset(context: str, app_id: int = 15368) -> dict[str, Any]:
+    return {
+        "type": "required_status_checks",
+        "ruleset_id": 42,
+        "ruleset_source_type": "Organization",
+        "ruleset_source": "example",
+        "parameters": {
+            "strict_required_status_checks_policy": True,
+            "required_status_checks": [{"context": context, "integration_id": app_id}],
+        },
+    }
+
+
+def test_ruleset_only_gate_can_pass_with_explicit_classic_absence(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    fake = FakeGh(runs={HEAD: [{**PASS_RUNS[HEAD][0], "app": {"id": 15368}}]})
+
+    def scripted(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        if "required_status_checks" in argv[-1]:
+            return _ok({"message": "Branch not protected"}, code=404)
+        if "/rules/branches/" in argv[-1]:
+            return _ok([_ruleset("validate")])
+        return fake(argv, cwd)
+
+    report = build_delivery_gate_report(root, pr_number=7, runner=scripted)
+    assert report.verdict == "pass"
+    evidence = build_delivery_gate_json(report)["required_checks"]["evidence"]
+    assert evidence["classic"] == "not_found"
+    assert evidence["classic_absent"] is True
+    assert evidence["requirements"][0]["ruleset_source_type"] == "Organization"
+
+
+def test_classic_and_rulesets_are_cumulative_and_source_conflicts_hold(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    fake = FakeGh(
+        contexts={"checks": [{"context": "validate", "app_id": 15368}]},
+        runs={HEAD: [{**item, "app": {"id": 15368}} for item in PASS_RUNS[HEAD]]},
+    )
+
+    for context, app_id, expected in (
+        ("wheel-smoke", 15368, "pass"),
+        ("third-check", 15368, "hold"),
+        ("validate", 1, "hold"),
+    ):
+        rule = _ruleset(context, app_id)
+
+        def scripted(argv: list[str], cwd: Path, rule=rule) -> subprocess.CompletedProcess[str]:
+            if "/rules/branches/" in argv[-1]:
+                return _ok([rule])
+            return fake(argv, cwd)
+
+        report = build_delivery_gate_report(root, pr_number=7, runner=scripted)
+        assert report.verdict == expected
+        if app_id == 1:
+            assert report.required_checks_known is False
+            assert report.head_verdict == "unknown"
+
+
+def test_required_policy_errors_are_typed_and_declared_fallback_is_inferred(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    with (root / ".project.toml").open("a", encoding="utf-8") as file:
+        file.write(
+            '\n[devxkit.delivery.fallback]\nbase_branch = "main"\n'
+            'required_contexts = ["validate", "wheel-smoke"]\n'
+        )
+    fake = FakeGh()
+
+    for code, headers, expected in (
+        (403, "", "forbidden"),
+        (403, "X-RateLimit-Remaining: 0\n", "rate_limited"),
+        (429, "", "rate_limited"),
+        (404, "", "not_found"),
+        (503, "", "unavailable"),
+        (200, "", "malformed"),
+    ):
+        response = _ok({"message": "private diagnostics"}, code=code, headers=headers)
+
+        def scripted(
+            argv: list[str], cwd: Path, response=response
+        ) -> subprocess.CompletedProcess[str]:
+            if "/rules/branches/" in argv[-1]:
+                return response
+            return fake(argv, cwd)
+
+        report = build_delivery_gate_report(root, pr_number=7, runner=scripted)
+        assert report.verdict == "hold"
+        assert report.head_verdict == "unknown"
+        assert report.required_evidence is not None
+        assert report.required_evidence.authority == "inferred"
+        assert report.required_evidence.rulesets == expected
+        assert "private diagnostics" not in repr(build_delivery_gate_json(report))
+
+
+def test_unprotected_branch_and_an_opaque_classic_404_have_distinct_evidence(
+    tmp_path: Path,
+) -> None:
+    root = _setup_repo(tmp_path)
+    fake = FakeGh()
+
+    for protected, known in ((False, True), (True, False)):
+
+        def scripted(
+            argv: list[str], cwd: Path, protected=protected
+        ) -> subprocess.CompletedProcess[str]:
+            if "required_status_checks" in argv[-1]:
+                return _ok({"message": "Not Found"}, code=404)
+            if argv[-1].endswith("/branches/main") and "/rules/" not in argv[-1]:
+                return _ok({"name": "main", "protected": protected})
+            return fake(argv, cwd)
+
+        report = build_delivery_gate_report(root, pr_number=7, runner=scripted)
+        assert report.verdict == "hold"
+        assert report.required_checks_known is known
+
+
+def test_paginated_policy_and_checks_include_later_pages(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    fake = FakeGh(contexts={"contexts": []})
+    link = 'Link: <https://example.invalid/ignored>; rel="next"\n'
+    checks = [
+        {"id": index, "head_sha": HEAD, "name": f"other-{index}", "status": "queued"}
+        for index in range(1, 101)
+    ]
+
+    def scripted(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        endpoint = argv[-1]
+        if "/rules/branches/" in endpoint:
+            if endpoint.endswith("&page=1"):
+                rules = [{"type": "pull_request", "ruleset_id": index} for index in range(100)]
+                return _ok(rules, headers=link)
+            return _ok([_ruleset("validate")])
+        if "check-runs" in endpoint:
+            if endpoint.endswith("&page=1"):
+                return _ok({"total_count": 101, "check_runs": checks}, headers=link)
+            run = {"id": 101, "head_sha": HEAD, "app": {"id": 15368}, **PASS_RUNS[HEAD][0]}
+            return _ok({"total_count": 101, "check_runs": [run]})
+        return fake(argv, cwd)
+
+    report = build_delivery_gate_report(root, pr_number=7, runner=scripted)
+    assert report.verdict == "pass"
+    assert len(report.head_runs) == 101
+
+
+def test_pagination_budget_is_bounded_and_never_uses_link_url(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    fake = FakeGh()
+    pages: list[str] = []
+
+    def scripted(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        endpoint = argv[-1]
+        if "/rules/branches/" in endpoint:
+            pages.append(endpoint)
+            return _ok(
+                [_ruleset("validate")], headers='Link: <https://example.invalid>; rel="next"\n'
+            )
+        return fake(argv, cwd)
+
+    report = build_delivery_gate_report(root, pr_number=7, runner=scripted)
+    assert report.verdict == "hold"
+    assert report.required_evidence is not None
+    assert report.required_evidence.rulesets == "incomplete"
+    assert len(pages) == 10 and pages[-1].endswith("&page=10")
+
+
+def test_legacy_status_and_check_run_are_independent_evidence(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    run = {**PASS_RUNS[HEAD][0], "app": {"id": 15368}}
+    for runs, state, sha, pinned, expected in (
+        ([], "success", HEAD, False, "pass"),
+        ([run], "success", HEAD, False, "pass"),
+        ([run], "failure", HEAD, False, "hold"),
+        ([run], "success", OTHER, False, "hold"),
+        ([], "success", HEAD, True, "hold"),
+        ([run], "success", HEAD, True, "hold"),
+        ([run, run], "success", HEAD, False, "hold"),
+    ):
+        classic = {"contexts": ["validate"]}
+        if pinned:
+            classic["checks"] = [{"context": "validate", "app_id": 15368}]
+        fake = FakeGh(contexts=classic, runs={HEAD: runs})
+
+        status = {"id": 1, "context": "validate", "state": state, "creator": {"id": 15368}}
+        response = _ok({"sha": sha, "total_count": 1, "statuses": [status]})
+
+        def scripted(
+            argv: list[str], cwd: Path, response=response, fake=fake
+        ) -> subprocess.CompletedProcess[str]:
+            if "/status?" in argv[-1]:
+                return response
+            return fake(argv, cwd)
+
+        report = build_delivery_gate_report(root, pr_number=7, runner=scripted)
+        assert report.verdict == expected
+        data = build_delivery_gate_json(report)
+        if sha == HEAD:
+            status = data["head_checks"]["statuses"][0]
+            assert status["source_id"] == 15368
+            assert status["app_id"] is None
+
+
+def test_sentinel_config_requires_exact_check_identity(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    with (root / ".project.toml").open("a", encoding="utf-8") as file:
+        file.write('\n[devxkit.delivery.sentinel]\nname = "canary"\napp_id = 15368\n')
+    for sha, app_id, expected in (
+        (MERGE, 15368, "pass"),
+        (MERGE, 1, "hold"),
+        (OTHER, 15368, "hold"),
+    ):
+        canary = {**PASS_RUNS[MERGE][-1], "name": "canary", "app": {"id": app_id}, "head_sha": sha}
+        fake = FakeGh(pr=PR_MERGED, runs={HEAD: PASS_RUNS[HEAD], MERGE: [canary]})
+        report = build_delivery_gate_report(root, pr_number=7, runner=fake)
+        assert report.verdict == expected
+        assert report.sentinel_evidence is not None
+        assert report.sentinel_evidence.sha == MERGE
+        assert report.sentinel_evidence.app_id == 15368
+
+
+def test_unreadable_commit_statuses_hold_even_with_green_check_runs(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    fake = FakeGh()
+
+    def scripted(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        if "/status?" in argv[-1]:
+            return _ok({"message": "opaque diagnostic"}, code=403)
+        return fake(argv, cwd)
+
+    report = build_delivery_gate_report(root, pr_number=7, runner=scripted)
+    assert report.verdict == "hold"
+    assert report.head_verdict == "unknown"
+    assert report.head_sources == {"check_runs": "ok", "commit_statuses": "forbidden"}
+    assert "opaque diagnostic" not in repr(report)
+
+
+def test_pr_merge_identity_changes_during_sentinel_read(tmp_path: Path) -> None:
+    root = _setup_repo(tmp_path)
+    fake = FakeGh(pr=PR_MERGED)
+    merged_read = False
+
+    def scripted(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        nonlocal merged_read
+        if MERGE in argv[-1] and "check-runs" in argv[-1]:
+            merged_read = True
+        if merged_read and argv[:3] == ["gh", "pr", "view"]:
+            return _pr({**PR_MERGED, "mergeCommit": {"oid": OTHER}})
+        return fake(argv, cwd)
+
+    report = build_delivery_gate_report(root, pr_number=7, runner=scripted)
+    assert report.verdict == "hold"
+    assert report.integrated_verdict == "unknown"
+    assert report.pr is not None and report.pr.merge_commit == MERGE

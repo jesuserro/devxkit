@@ -289,3 +289,27 @@ def test_non_stable_declared_version_does_not_create_notes_path_or_remote_plan(
     assert report.release.notes_path is None
     assert report.ci is not None and report.ci["status"] == "unknown"
     assert report.ci["can_create"] is False
+
+
+def test_hosted_main_evidence_holds_if_main_moves(tmp_path: Path, monkeypatch) -> None:
+    from devxkit.agent.github import GitHubRead
+    from devxkit.delivery.gate import RequiredCheck, RequiredEvidence, SentinelEvidence
+    from devxkit.delivery.status import _build_hosted_section
+
+    head = "a" * 40
+    policy = RequiredEvidence(
+        "main", "authoritative", "ok", "ok", (RequiredCheck("validate", 15368, "classic"),)
+    )
+    sentinel = SentinelEvidence(head, "main-sentinel", 15368, "ok", "pass", "success", ())
+    monkeypatch.setattr("devxkit.delivery.status.read_required_evidence", lambda *_: policy)
+    monkeypatch.setattr("devxkit.delivery.status.read_sentinel_evidence", lambda *_: sentinel)
+
+    for final, verdict in ((head, "pass"), ("b" * 40, "hold")):
+        reads = iter((head, final))
+        monkeypatch.setattr(
+            "devxkit.delivery.status.read_github_api",
+            lambda *_, reads=reads: GitHubRead("ok", {"commit": {"sha": next(reads)}}),
+        )
+        report = _build_hosted_section(tmp_path, head)
+        assert report["verdict"] == verdict
+        assert report["sentinel"]["sha"] == head

@@ -138,15 +138,12 @@ bytes without changing the workstation catalog.
   and context sources, with provenance and staleness (no implicit indexing).
 - `devxkit delivery preflight` — redacted Git identity and delivery prerequisites.
   See the [delivery preflight guide](docs/delivery-preflight.md).
-- `devxkit delivery status` — exact-HEAD validation/CI/release readiness with
-  explicit `ready` / `not_ready` / `unknown`; static config never implies
-  executed local tests; network contact is opt-in via `--ci`.
-- `devxkit delivery gate` — read-only exact-identity hosted-gate evidence:
-  required checks bound to the exact PR HEAD, the merged-tree sentinel bound
-  to the exact merge commit, optional release readiness, bounded `--wait`
-  polling, and HOLD on any ambiguous evidence. Local CI receipts (including
-  selective ones) are context only and never satisfy a hosted check
-  ([details](docs/hosted-gates.md)).
+- `devxkit delivery status` — exact-HEAD validation and release readiness.
+  `--ci` adds GitHub release state, main policy and exact-main sentinel evidence.
+- `devxkit delivery gate` — reads classic protection and active rulesets,
+  checks the exact PR head and base, and verifies the sentinel at the exact
+  merge SHA. Missing or ambiguous evidence yields HOLD. Consumer-declared
+  fallback contexts are inferred. See [hosted gates](docs/hosted-gates.md).
 - `devxkit task list|plan` — read-only GitHub-backed task inventory, native
   dependency DAG and ready/blocked/unknown states
   ([details](docs/task-engine.md)).

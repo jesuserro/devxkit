@@ -88,20 +88,30 @@ never merges, comments, writes a status, or mutates anything — it re-reads
 remote evidence on every invocation, so a repeat after an interruption is a
 safe resume (nothing is persisted locally).
 
-- **Exact identity.** The PR is resolved by number or branch; required
-  contexts come from the base branch's protection settings, and each is
-  evaluated against check runs at the **exact `headRefOid`** (never a rollup
-  for another revision). A mid-poll head or base identity change is a HOLD,
-  not stale evidence. Every returned check-run SHA must match the queried
-  revision; incomplete responses are HOLD.
-- **Required-check trust.** Missing, pending, skipped or unreadable contexts
-  are HOLD, never PASS. When the protection settings are unreadable (no
-  admin scope) or require no checks at all, the report says so and HOLDs —
-  it never invents a context list or a vacuous pass. Where protection
-  pins a source app, only check runs from that app satisfy the context.
-- **Integrated tree.** For a merged PR the report reads the sentinel check
-  run at the **exact merge commit**. A missing or skipped sentinel run means
-  the integrated tree is unverified; PR-head evidence never covers it.
+- **Exact identity.** The gate binds checks to the PR number, base branch and
+  `baseRefOid`, and the exact `headRefOid`. It rechecks PR identity after
+  reading evidence and HOLDs if the identity changes.
+- **Required-check policy.** GitHub's classic required-status-check endpoint
+  and active rules for the exact base branch are read together. The latter
+  includes inherited rules that GitHub reports as applicable. Independent
+  contexts accumulate. A pinned app constrains an otherwise unpinned
+  requirement. Conflicting pins and active required workflow, merge queue,
+  deployment or code-scanning rules yield HOLD because the report cannot
+  prove those policies through status contexts. The report records policy
+  source, ruleset identity, app pin and strictness when returned. A classic
+  404 counts as absence only if GitHub explicitly confirms absence or
+  reports the named branch as unprotected. Empty native policy yields HOLD.
+- **Hosted evidence.** The gate reads latest check runs and combined legacy
+  commit statuses. Each check run and each combined status page must bind
+  to the requested SHA. A required name present in both sources needs
+  success in both. The legacy status creator ID does not establish an App
+  identity. Multiple candidates after applying an app pin yield HOLD.
+  The API reads at most ten 100-item pages per source. Missing, pending,
+  skipped, forbidden, rate-limited, malformed, incomplete or ambiguous
+  evidence yields HOLD. JSON carries typed source states and source identity.
+- **Integrated tree.** A merged PR requires its sentinel check run at the
+  exact merge commit SHA. A consumer can specify a check name and optional
+  source app. Missing, ambiguous or skipped evidence yields HOLD.
 - **Release/final-gate readiness.** `--release` adds the read-only release
   plan for the declared version (published / ready-to-publish / blocked),
   with the same unknown-is-HOLD rule.
@@ -116,3 +126,40 @@ safe resume (nothing is persisted locally).
 PASS exits 0; every HOLD exits 1 with the exact missing evidence and no
 remote side effects. The Director still owns merge, release and every write;
 the gate only states what is proven at which SHA.
+
+
+### Consumer declarations and main evidence
+
+The optional project declaration below provides a branch-scoped fallback
+for unreadable native policy and a reusable check-run identity for the
+integrated canary. Replace the example names and app ID with the identity
+of the consumer's own hosted check.
+
+```toml
+[devxkit.delivery.fallback]
+base_branch = "main"
+required_contexts = ["validate", "wheel-smoke"]
+
+[devxkit.delivery.sentinel]
+name = "main-sentinel"
+app_id = 15368
+```
+
+Fallback contexts are reported as `inferred` and always yield HOLD. The gate
+retains any readable native requirements alongside the declaration. An
+unconfigured sentinel uses `main-sentinel`. An explicit `--sentinel` supplies
+the check name for that invocation, and the declared app pin applies to
+the declared name.
+
+`devxkit delivery status --ci --json` adds `ci.hosted` with current main
+policy, the live GitHub main SHA and sentinel evidence when that SHA equals
+the checkout HEAD. It rechecks main identity after the sentinel read. This
+section's verdict covers policy and the exact-main canary. PR checks and
+release readiness retain their own verdicts. The default status path reads
+local Git and files only.
+
+Required-context evidence covers the documented exact revision and current
+policy snapshot. GitHub independently enforces merge eligibility, including
+merge-preview and queue evaluation, branch freshness, reviews, and bypasses.
+See [GitHub's branch rules API](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
+and [required-check troubleshooting](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks).
