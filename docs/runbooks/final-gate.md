@@ -17,9 +17,10 @@ Current workflow for the public DevXKit release. Applies to a task authorized fo
    Missing or skipped required jobs are not PASS. Do not merge a changed HEAD
    using stale evidence. Use `gh pr view`, `gh pr checks` and `gh run view`, or
    the bounded read-only `devxkit delivery gate --pr N [--release] [--wait]`
-   which binds required contexts to the exact `headRefOid`, verifies the
-   merged-tree sentinel at the exact merge commit, surfaces local receipts as
-   context only, and HOLDs on any ambiguous evidence (PASS exits 0, HOLD 1).
+   which reads classic protection and applicable rulesets, binds check-run
+   and status evidence to the exact PR head and base, and verifies the
+   merged-tree sentinel at the exact merge commit. Inferred or ambiguous
+   evidence yields HOLD (exit 1). PASS exits 0.
 4. Merge after green CI when authorized. Verify the exact merged main sentinel.
 5. Publish the intended version/tag/release only when required. Recheck release
    identity and sync main; do not activate workstation tooling as a side effect.

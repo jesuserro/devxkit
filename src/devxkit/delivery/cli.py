@@ -10,7 +10,6 @@ import typer
 
 from devxkit.delivery.gate import (
     DEFAULT_MAX_ATTEMPTS,
-    DEFAULT_SENTINEL_CHECK,
     MAX_ATTEMPTS,
     MAX_INTERVAL_SECONDS,
     MIN_ATTEMPTS,
@@ -61,8 +60,8 @@ def status_command(
     """Report exact-HEAD delivery readiness without mutating anything.
 
     By default the report uses only local Git and file evidence. Pass ``--ci``
-    to also inspect remote GitHub release state. ``not_ready`` exits 1;
-    ``unknown`` (unverified evidence) and ``ready`` exit 0. Static validation
+    to inspect GitHub release, required checks and main sentinel evidence.
+    ``not_ready`` exits 1. ``unknown`` and ``ready`` exit 0. Static validation
     assessment never implies local tests were executed.
     """
     report = build_delivery_status_report(Path.cwd(), query_ci=ci)
@@ -88,12 +87,12 @@ def gate_command(
         typer.Option("--branch", help="Resolve the open PR of this branch (default: current)."),
     ] = None,
     sentinel: Annotated[
-        str,
+        str | None,
         typer.Option(
             "--sentinel",
             help="Name of the post-merge canary check at the exact merged SHA.",
         ),
-    ] = DEFAULT_SENTINEL_CHECK,
+    ] = None,
     release: Annotated[
         bool,
         typer.Option(

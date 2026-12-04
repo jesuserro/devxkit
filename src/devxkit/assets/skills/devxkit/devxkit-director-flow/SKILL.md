@@ -165,3 +165,13 @@ never rewrite global or local Git config.
 - Two writers could touch one worktree.
 - Required evidence is missing and cannot be obtained read-only.
 - The next step would exceed the agreed boundary.
+
+## Hosted evidence
+
+Use `devxkit delivery gate --pr N --json` for current classic protection and
+applicable rulesets, exact PR head/base, and the canary at the exact merge SHA.
+Record authority, policy sources, source app IDs, and typed HOLD evidence.
+Declared fallback contexts are inferred and cannot satisfy the hosted gate.
+`devxkit delivery status --ci --json` gives the main policy and exact-main
+canary when GitHub main matches checkout HEAD. Keep raw CLI diagnostics and
+credentials out of the handoff.

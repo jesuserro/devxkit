@@ -7,9 +7,10 @@ import os
 import re
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, Literal, TypedDict
 
 from .config import GitHubLabelDefinition, GitHubProjectConfig
 
@@ -27,26 +28,148 @@ class GitHubCliError(RuntimeError):
     """Raised when gh or git cannot complete a required operation."""
 
 
-def read_github_object(cwd: Path, endpoint: str) -> tuple[dict | None, bool]:
-    """Read one GitHub.com REST object. The boolean indicates explicit auth failure."""
-    env = {
-        **os.environ,
-        "GH_PROMPT_DISABLED": "1",
-        "GH_NO_UPDATE_NOTIFIER": "1",
-        "GH_DEBUG": "",
-        "LC_ALL": "C",
+GitHubRunner = Callable[[list[str], Path], subprocess.CompletedProcess[str]]
+ReadState = Literal[
+    "ok",
+    "unauthorized",
+    "forbidden",
+    "not_found",
+    "rate_limited",
+    "unavailable",
+    "malformed",
+    "incomplete",
+    "ambiguous",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class GitHubRead:
+    state: ReadState
+    payload: Any = None
+    has_next: bool = False
+
+
+def run_github_read(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    return _run(
+        argv,
+        cwd=cwd,
+        allow_failure=True,
+        options={
+            "timeout": 15,
+            "env": {
+                **os.environ,
+                "GH_PROMPT_DISABLED": "1",
+                "GH_NO_UPDATE_NOTIFIER": "1",
+                "GH_DEBUG": "",
+                "LC_ALL": "C",
+            },
+            "stdin": subprocess.DEVNULL,
+            "errors": "replace",
+        },
+    )
+
+
+def read_github_api(
+    cwd: Path,
+    endpoint: str,
+    *,
+    run: GitHubRunner = run_github_read,
+) -> GitHubRead:
+    """Read one REST response, keeping transport diagnostics private."""
+    try:
+        completed = run(["gh", "api", "--include", "--method", "GET", endpoint], cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return GitHubRead("unavailable")
+    header, separator, body = completed.stdout.replace("\r\n", "\n").partition("\n\n")
+    lines = header.splitlines()
+    status = re.fullmatch(r"HTTP/\S+ (\d{3})(?: .*)?", lines[0]) if lines else None
+    if not separator or status is None:
+        return GitHubRead("unavailable" if completed.returncode else "malformed")
+    code = int(status[1])
+    headers = {
+        key.lower(): value.strip()
+        for line in lines[1:]
+        for key, colon, value in [line.partition(":")]
+        if colon
     }
     try:
-        completed = _run(
-            ["gh", "api", "--hostname", "github.com", "--method", "GET", endpoint],
-            cwd=cwd,
-            allow_failure=True,
-            options={
-                "timeout": 15,
-                "env": env,
-                "stdin": subprocess.DEVNULL,
-                "errors": "replace",
-            },
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        payload = None
+    if code == 403:
+        message = payload.get("message") if isinstance(payload, dict) else None
+        if (
+            headers.get("x-ratelimit-remaining") == "0"
+            or "retry-after" in headers
+            or (isinstance(message, str) and "rate limit" in message.lower())
+        ):
+            return GitHubRead("rate_limited")
+        return GitHubRead("forbidden")
+    if code == 429:
+        return GitHubRead("rate_limited")
+    if code == 404:
+        return GitHubRead("not_found", payload)
+    if code == 401:
+        return GitHubRead("unauthorized")
+    if code != 200 or completed.returncode:
+        return GitHubRead("unavailable")
+    if payload is None:
+        return GitHubRead("malformed")
+    links = headers.get("link", "")
+    relations = re.findall(r';\s*rel="([^"]+)"', links)
+    if links and not relations:
+        return GitHubRead("malformed")
+    return GitHubRead("ok", payload, any("next" in value.split() for value in relations))
+
+
+def read_github_pages(
+    cwd: Path,
+    endpoint: str,
+    *,
+    run: GitHubRunner,
+    items_key: str | None = None,
+    expected_sha: str | None = None,
+) -> GitHubRead:
+    """Read at most ten 100-item pages without following server-supplied URLs."""
+    rows: list[Any] = []
+    total: int | None = None
+    separator = "&" if "?" in endpoint else "?"
+    for page in range(1, 11):
+        result = read_github_api(cwd, f"{endpoint}{separator}per_page=100&page={page}", run=run)
+        if result.state != "ok":
+            return result
+        payload = result.payload
+        if items_key is not None:
+            if not isinstance(payload, dict):
+                return GitHubRead("malformed")
+            if expected_sha is not None and payload.get("sha") != expected_sha:
+                return GitHubRead("ambiguous")
+            count = payload.get("total_count")
+            if type(count) is not int or count < 0:
+                return GitHubRead("malformed")
+            if total is not None and count != total:
+                return GitHubRead("incomplete")
+            total = count
+            payload = payload.get(items_key)
+        if not isinstance(payload, list) or len(payload) > 100:
+            return GitHubRead("malformed")
+        if result.has_next and not payload:
+            return GitHubRead("incomplete")
+        rows.extend(payload)
+        # List endpoints have no count. Probe an exact page boundary even
+        # without Link so a full page cannot hide a truncated ruleset list.
+        if not result.has_next and (total is not None or len(payload) < 100):
+            if total is not None and len(rows) != total:
+                return GitHubRead("incomplete")
+            return GitHubRead("ok", rows)
+    return GitHubRead("incomplete")
+
+
+def read_github_object(cwd: Path, endpoint: str) -> tuple[dict | None, bool]:
+    """Read one GitHub.com REST object. The boolean indicates explicit auth failure."""
+    try:
+        completed = run_github_read(
+            ["gh", "api", "--hostname", "github.com", "--method", "GET", endpoint], cwd
         )
     except (OSError, subprocess.TimeoutExpired):
         return None, False
@@ -271,8 +394,7 @@ def create_pr(
 
 def find_open_pr_for_branch(cwd: Path, branch: str) -> int | None:
     """Return the open PR for a head branch, if one exists."""
-    ensure_gh_ready(cwd)
-    completed = _run(
+    completed = run_github_read(
         [
             "gh",
             "pr",
@@ -286,14 +408,21 @@ def find_open_pr_for_branch(cwd: Path, branch: str) -> int | None:
             "--limit",
             "2",
         ],
-        cwd=cwd,
+        cwd,
     )
+    if completed.returncode:
+        raise GitHubCliError("gh pr list failed")
     try:
         payload = json.loads(completed.stdout)
     except json.JSONDecodeError as error:
         raise GitHubCliError("gh pr list returned invalid JSON") from error
     if not isinstance(payload, list):
         raise GitHubCliError("gh pr list returned a non-list payload")
+    if not all(
+        isinstance(item, dict) and type(item.get("number")) is int and item["number"] > 0
+        for item in payload
+    ):
+        raise GitHubCliError("gh pr list returned invalid PR numbers")
     if len(payload) > 1:
         numbers = sorted(int(item["number"]) for item in payload)
         raise GitHubCliError(

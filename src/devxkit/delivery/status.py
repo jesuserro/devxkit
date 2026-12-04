@@ -8,15 +8,17 @@ executed local tests; unverified evidence yields ``unknown``, not ``ready``.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 from devxkit.agent.config import AgentConfig, AgentConfigError, load_agent_config
-from devxkit.agent.github import GitHubCliError, git_root
+from devxkit.agent.github import GitHubCliError, git_root, read_github_api
 from devxkit.agent.validation_targets import assess_validation_commands
+from devxkit.delivery.gate import read_required_evidence, read_sentinel_evidence
 from devxkit.manifest_version import ManifestStatus, ManifestVersion, discover_manifest_version
 from devxkit.release.core import ReleaseError, ReleaseState, build_release_plan, parse_version
 
@@ -260,6 +262,43 @@ def _build_ci_section(
     }
 
 
+def _build_hosted_section(root: Path, head: str) -> dict[str, Any]:
+    """Report GitHub main policy and canary evidence for this exact checkout SHA."""
+    endpoint = "repos/{owner}/{repo}/branches/main"
+    branch = read_github_api(root, endpoint)
+    required = read_required_evidence(root, "main")
+    section: dict[str, Any] = {
+        "base_branch": "main",
+        "checkout_head": head,
+        "required_checks": asdict(required),
+        "branch_evidence": branch.state,
+        "remote_main": None,
+        "sentinel": None,
+        "verdict": "hold",
+    }
+    if branch.state != "ok":
+        return section
+    commit = branch.payload.get("commit") if isinstance(branch.payload, dict) else None
+    remote = commit.get("sha") if isinstance(commit, dict) else None
+    if not isinstance(remote, str) or re.fullmatch(r"[0-9a-f]{40}", remote) is None:
+        section["branch_evidence"] = "malformed"
+        return section
+    section["remote_main"] = remote
+    if remote != head:
+        section["branch_evidence"] = "ambiguous"
+        return section
+    sentinel = read_sentinel_evidence(root, head)
+    section["sentinel"] = asdict(sentinel)
+    fresh = read_github_api(root, endpoint)
+    if fresh.state != "ok":
+        section["branch_evidence"] = fresh.state
+    elif not isinstance(fresh.payload, dict) or fresh.payload.get("commit") != commit:
+        section["branch_evidence"] = "ambiguous"
+    elif required.authority == "authoritative" and required.contexts and sentinel.verdict == "pass":
+        section["verdict"] = "pass"
+    return section
+
+
 def build_delivery_status_report(
     cwd: Path,
     *,
@@ -314,6 +353,8 @@ def build_delivery_status_report(
             detail=release.version_detail,
         )
         ci = _build_ci_section(root, declared)
+        if ci is not None:
+            ci["hosted"] = _build_hosted_section(root, head)
         ci_status = ci.get("status") if ci else None
         if ci is None:
             unverified.append("CI query returned no evidence")
@@ -426,6 +467,12 @@ def render_delivery_status(report: DeliveryStatusReport) -> str:
         lines.append("CI / GitHub release")
         lines.append(f"  queried: {report.ci.get('queried')}")
         lines.append(f"  status: {report.ci.get('status', 'unknown')}")
+        if (hosted := report.ci.get("hosted")) is not None:
+            lines.append(
+                f"  hosted main evidence: {hosted['verdict']} "
+                f"(branch={hosted['branch_evidence']}, "
+                f"policy={hosted['required_checks']['authority']})"
+            )
         if report.ci.get("error"):
             lines.append(f"  error: {report.ci['error']}")
         else:
