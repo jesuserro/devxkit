@@ -69,6 +69,11 @@ pre-existing changes and record the starting diff. `preflight` describes
 identity; it does not reserve a workspace, grant mutation rights or prove
 another writer is absent.
 
+Use `devxkit delivery preflight --json` for redacted Git identity and tool
+evidence before implementation. Add `--github` when read-only GitHub contact is
+in scope. Report HOLD or unknown with the check reasons. Identity and account
+configuration remedies belong to the operator.
+
 ## Implementation and Git writers
 
 Confirm one authoritative writer for the task from the Director's assignment.

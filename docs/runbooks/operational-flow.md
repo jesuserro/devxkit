@@ -17,6 +17,9 @@ Record issue/scope, base SHA, branch, worktree and agent assignment.
 
 Read repository instructions and validate workspace identity. Implement only
 assigned scope; use native tests from `.project.toml` or the project contract.
+Use `devxkit delivery preflight --github --json` when GitHub reads are in
+scope to check redacted identity and delivery prerequisites. Record unknown
+evidence explicitly.
 Return exact HEAD, diff, test counts, skips, failures and limitations. The
 Director may relay to a different available worker after verifying the prior
 writer stopped. Do not require a fixed agent or protocol.

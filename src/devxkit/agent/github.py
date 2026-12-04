@@ -3,19 +3,63 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 
 from .config import GitHubLabelDefinition, GitHubProjectConfig
 
 DEFAULT_LABELS = ("agent:slice", "agent:ready-for-prepare", "slice:vertical")
 
 
+class _RunOptions(TypedDict, total=False):
+    timeout: float
+    env: dict[str, str]
+    stdin: int
+    errors: str
+
+
 class GitHubCliError(RuntimeError):
     """Raised when gh or git cannot complete a required operation."""
+
+
+def read_github_object(cwd: Path, endpoint: str) -> tuple[dict | None, bool]:
+    """Read one GitHub.com REST object. The boolean indicates explicit auth failure."""
+    env = {
+        **os.environ,
+        "GH_PROMPT_DISABLED": "1",
+        "GH_NO_UPDATE_NOTIFIER": "1",
+        "GH_DEBUG": "",
+        "LC_ALL": "C",
+    }
+    try:
+        completed = _run(
+            ["gh", "api", "--hostname", "github.com", "--method", "GET", endpoint],
+            cwd=cwd,
+            allow_failure=True,
+            options={
+                "timeout": 15,
+                "env": env,
+                "stdin": subprocess.DEVNULL,
+                "errors": "replace",
+            },
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None, False
+    if completed.returncode:
+        auth_failed = "(HTTP 401)" in completed.stderr or (
+            completed.returncode == 4 and "gh auth login" in completed.stderr
+        )
+        return None, auth_failed
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return None, False
+    return (payload if isinstance(payload, dict) else None), False
 
 
 @dataclass(frozen=True)
@@ -675,6 +719,7 @@ def _run(
     *,
     cwd: Path,
     allow_failure: bool = False,
+    options: _RunOptions | None = None,
 ) -> subprocess.CompletedProcess[str]:
     completed = subprocess.run(
         argv,
@@ -683,6 +728,7 @@ def _run(
         shell=False,
         text=True,
         capture_output=True,
+        **(options or {}),
     )
     if completed.returncode != 0 and not allow_failure:
         detail = (completed.stderr or completed.stdout).strip()

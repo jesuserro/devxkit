@@ -59,6 +59,7 @@ devxkit agent doctor
 devxkit agent capabilities --json
 devxkit agent status --diagnose
 devxkit knowledge sources
+devxkit delivery preflight --github
 devxkit delivery status
 devxkit delivery gate --pr 43
 devxkit skills list
@@ -135,6 +136,8 @@ bytes without changing the workstation catalog.
   and actionable diagnostics.
 - `devxkit knowledge sources` — deterministic scoped discovery of docs, skills
   and context sources, with provenance and staleness (no implicit indexing).
+- `devxkit delivery preflight` — redacted Git identity and delivery prerequisites.
+  See the [delivery preflight guide](docs/delivery-preflight.md).
 - `devxkit delivery status` — exact-HEAD validation/CI/release readiness with
   explicit `ready` / `not_ready` / `unknown`; static config never implies
   executed local tests; network contact is opt-in via `--ci`.
