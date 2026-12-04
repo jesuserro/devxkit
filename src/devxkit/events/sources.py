@@ -345,6 +345,18 @@ def local_ci_outcome(root: Path, evidence_base: Path | None) -> SourceOutcome:
     if not isinstance(run_id, str) or not run_id:
         result.malformed += 1
         return refuse("malformed_evidence", "missing run_id")
+    if payload.get("kind") == ci_runner.CI_COMPOSITE_KIND and payload.get("mode") == "composite":
+        return refuse(
+            "composite_local_coverage", "recovery receipt records local composite coverage"
+        )
+    if payload.get("kind") != "local_ci_run" or payload.get("mode", "full") not in (
+        "full",
+        "selective",
+    ):
+        result.malformed += 1
+        return refuse("malformed_evidence", "unrecognized local CI receipt kind or mode")
+    if payload.get("mode") == "selective":
+        return refuse("selective_local_evidence", "receipt covers a selected subset")
     if state != "complete":
         # An interrupted run is not a failure and never a pass: non-terminal.
         result.non_terminal += 1

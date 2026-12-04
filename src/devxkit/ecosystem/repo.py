@@ -412,6 +412,8 @@ def _historical_ci(payload: dict[str, Any] | None, scrub: Scrubber) -> dict[str,
         "run_id": scrub.text(payload.get("run_id"), 64),
         "state": scrub.text(payload.get("state"), 32),
         "result": scrub.text(payload.get("result"), 32),
+        "mode": scrub.text(payload.get("mode", "full"), 32),
+        "coverage": scrub.text(payload.get("coverage"), 32),
         "head": scrub.text(payload.get("head"), 64),
         "finished_at": scrub.text(payload.get("finished_at"), 32),
     }
@@ -458,6 +460,12 @@ def collect_local_ci(
             return source("error", detail=scrub.text(detail))
         if not outcome.observed:
             return source("unknown", detail=scrub.text(detail or "no local CI evidence"))
+        if any(c in ("composite_local_coverage", "selective_local_evidence") for c in codes):
+            return source(
+                "unknown",
+                {**base, "historical": _historical_ci(payload, scrub)},
+                detail=scrub.text(detail),
+            )
         if any(c in ("malformed_evidence", "head_conflict") for c in codes):
             return source(
                 "error",

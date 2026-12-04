@@ -10,8 +10,10 @@ GitHub Actions, not a workflow engine, and its result is never a hosted check.
 | Command | Effect |
 |---------|--------|
 | `devxkit ci plan [--expected-head SHA] [--base SHA --selective] [--json]` | Read-only. Lists the commands that would run, how each would be executed, any blockers, and — with `--base SHA --selective` — the changed-path impact decision (subset or full fallback, with reasons). Exit 1 when not ready; exit 2 when the selective request itself is refused. |
-| `devxkit ci run --expected-head SHA [--timeout-seconds N] [--evidence-dir DIR] [--base SHA --selective] [--json]` | Runs the commands. Writes only to the private evidence directory. With `--base SHA --selective`, runs only the commands the committed impact contract selects (full fallback on any ambiguity). |
-| `devxkit ci status [--run-id ID] [--evidence-dir DIR] [--json]` | Read-only. Shows the latest (or named) evidence and whether it matches the current HEAD. Exit 0 only for a complete local **full-gate** PASS at the current HEAD; selective evidence always exits 1. |
+| `devxkit ci run --expected-head SHA [--timeout-seconds N] [--evidence-dir DIR] [--base SHA --selective] [--json]` | Runs the commands and writes private evidence. Commands may create project artifacts. With `--base SHA --selective`, runs only the commands the committed impact contract selects (full fallback on any ambiguity). |
+| `devxkit ci plan --recover-from RUN_ID --expected-head SHA [--evidence-dir DIR] [--json]` | Read-only verification of the original receipt and logs. Lists the steps eligible for reuse and the steps that would execute. |
+| `devxkit ci recover RUN_ID --expected-head SHA [--timeout-seconds N] [--evidence-dir DIR] [--json]` | Rechecks the recovery decision, executes its suffix sequentially, and writes a new composite receipt. |
+| `devxkit ci status [--run-id ID] [--evidence-dir DIR] [--json]` | Read-only. Shows the latest (or named) evidence and whether it matches the current HEAD. Exit 0 only for a complete local **full-gate** PASS at the current HEAD; selective and composite evidence exit 1. |
 
 Exit codes for `run`: `0` pass (a selective run exits 0 only when its
 *selected subset* passed — the `mode` field, not the exit code, distinguishes
@@ -138,6 +140,85 @@ hosted checks and never replaces the full gate for integration decisions.
 - **Hosted checks untouched.** Selection is a local decision recorded in
   local evidence; no workflow, required check or GitHub state is read,
   rewritten or signaled (see [hosted gates](hosted-gates.md)).
+
+## Exact-step recovery (opt-in)
+
+Add a recovery declaration to the committed validation contract, keeping the
+existing command order. Run the full gate once with `ci run --expected-head SHA`
+to record proof. After an ordinary failure, address a retryable condition
+without editing or switching the checkout, preview with `ci plan
+--recover-from RUN_ID --expected-head SHA`, and execute with `ci recover
+RUN_ID --expected-head SHA`. Use the same evidence directory for all commands.
+An ordinary retryable failure leaves the original source eligible. A later
+interrupted, timed-out or drifted receipt in the same evidence directory
+blocks older recovery proof.
+
+```toml
+# Example order: build creates .ci-cache/build.json, then a check reads it.
+[[devxkit.agent.validation.recovery.steps]]
+index = 1
+inputs = ["build.py", ".ci-cache/build-options.json"]
+outputs = [".ci-cache/build.json"]
+tools = ["python3"]
+retry_safe = true
+
+[[devxkit.agent.validation.recovery.steps]]
+index = 2
+inputs = [".ci-cache/build.json"]
+outputs = []
+tools = ["python3"]
+retry_safe = true
+```
+
+- Declare every relevant file, including ignored inputs, and every executable
+  or interpreter a step relies on. Empty arrays affirm that there are no
+  resources of that type to declare. Files are literal, worktree-relative paths.
+  Inputs must be present to accredit a step. Outputs must be Git-ignored,
+  untracked files with a single writer. A reader of an output must follow its
+  writer and declare it as an input. In-place writes, symlinked workspace paths,
+  hard-linked workspace files, directories and special files are unsupported.
+- Use `retry_safe = true` only for a step that can safely be retried after a
+  normal nonzero exit, with no background processes, surviving resources or
+  cleanup obligation. The runner compares declared files before and after the
+  failed step and refuses recovery if they changed. An undeclared failed step
+  or a signal, timeout, interruption or dirty checkout also blocks recovery.
+- Recovery requires the original worktree, branch, exact SHA, tree and committed
+  command/config identity. File fingerprints include bytes and permission bits.
+  One aggregate digest covers the scrubbed child environment, resolved command
+  and declared tools, DevXKit runner code, Python executable and runtime, and
+  host platform. Recovery-enabled full runs discard child output and record
+  runner-generated step logs. Proof stores digests, with environment values and
+  file contents kept out of the evidence. Keep credentials out of committed
+  command text, which is recorded in the receipt.
+- Every later step depends conservatively on the verified prefix. A missing
+  artifact, changed input, tool or environment, or missing declaration ends
+  reuse there and invalidates the entire suffix. During recovery, a command
+  that removes a declared output or changes another step's declared resources
+  stops the run before downstream execution. A missing or unreadable source
+  receipt, seal or log blocks recovery. The source receipt remains in its
+  original directory. Its content hash and each reused step's original log
+  summary are preserved in the new receipt. Source receipt reads are capped at
+  4 MiB and file reads at 64 MiB. A contract can declare up to 64 steps and 64
+  distinct workspace paths. Recovery reviews at most 64 later receipts in the
+  same worktree's evidence directory.
+- The declarations attest that the step is determined by the committed tree
+  and declared resources. Use ordinary full validation for workflows with
+  unknown inputs, services, network state, mutable runtimes or caches that
+  cannot be fingerprinted as files, clock-dependent results, or unmanaged
+  cleanup. Declare runtime support files and lockfiles when relevant. Recovery
+  assumes a trusted local user and exclusive use of the checkout and its
+  resources. Private hashes detect corruption and inconsistency. They do
+  not authenticate evidence against the owner of the receipt directory.
+
+`recover` exits 0 for `result: "covered"` with `coverage: "full_contract"`.
+Failure, refusal, and timeout use the ordinary run exit codes. A recovery
+receipt uses `kind: "local_ci_composite"` and `mode: "composite"`, with
+`status: "reused"` and source provenance on reused steps. Its coverage
+describes the completed recovery at the time it ran. `status` displays it as
+historical coverage and exits 1. Delivery, workers and local CI events continue
+to require single-run evidence for a full local PASS. Hosted checks remain
+independent. Selective, legacy, and composite receipts cannot be recovery
+sources. Cross-commit reuse is outside this contract.
 
 ## What a local PASS means
 

@@ -41,7 +41,7 @@ from devxkit.agent.github import (
     read_github_pages,
     run_github_read,
 )
-from devxkit.ci.runner import load_latest
+from devxkit.ci.runner import CI_COMPOSITE_KIND, load_latest
 from devxkit.manifest_version import ManifestVersion, discover_manifest_version
 from devxkit.release.core import ReleaseError, ReleaseState, build_release_plan, parse_version
 
@@ -755,6 +755,8 @@ def _build_local_evidence(root: Path, head: str) -> LocalEvidence | None:
     detail = "local receipt surfaced as context only"
     if head_matches is False:
         detail = "local receipt is for another revision; not evidence for this head"
+    elif mode == "composite" and payload.get("kind") == CI_COMPOSITE_KIND:
+        detail = "recovery receipt records local composite coverage only"
     elif mode == "selective":
         detail = "selective receipt is not a full gate; never counts as full or hosted evidence"
     elif mode != "full":

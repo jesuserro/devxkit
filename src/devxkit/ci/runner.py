@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 CI_SCHEMA_VERSION = 1
 CI_GENERATOR = "devxkit ci"
+CI_COMPOSITE_KIND = "local_ci_composite"
 CLAIM = "Local result for this exact worktree only; not a hosted GitHub check result."
 DEFAULT_TIMEOUT_SECONDS = 1800.0
 MAX_TIMEOUT_SECONDS = 14400.0
@@ -137,14 +138,17 @@ class StepResult:
     index: int
     command: str
     mode: str
-    status: str  # pass | fail | timeout | drift | not_run | skipped
+    status: str  # pass | fail | timeout | drift | not_run | skipped | reused
     exit_code: int | None = None
     duration_seconds: float | None = None
     reason: str | None = None
     log: dict[str, Any] | None = None
+    proof: dict[str, Any] | None = None
+    proof_reason: str | None = None
+    provenance: dict[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
-        return {
+        payload = {
             "index": self.index,
             "command": self.command,
             "mode": self.mode,
@@ -154,13 +158,17 @@ class StepResult:
             "reason": self.reason,
             "log": self.log,
         }
+        for key in ("proof", "proof_reason", "provenance"):
+            if (value := getattr(self, key)) is not None:
+                payload[key] = value
+        return payload
 
 
 @dataclass(slots=True)
 class RunReport:
     run_id: str
     state: str  # running | complete
-    result: str  # pass | fail | timeout | drift | incomplete
+    result: str  # pass | fail | timeout | drift | incomplete | covered
     workspace: Workspace
     expected_head: str
     timeout_seconds: float
@@ -172,14 +180,16 @@ class RunReport:
     final_tree: str | None = None
     steps: list[StepResult] = field(default_factory=list)
     scrubbed_env_count: int = 0
-    mode: str = "full"  # full | selective; a selective PASS is never a full PASS
+    mode: str = "full"  # full | selective | composite
     selection: dict[str, Any] | None = None
+    proof_version: int | None = None
+    recovery: dict[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
         payload = {
             "schema_version": CI_SCHEMA_VERSION,
             "generator": CI_GENERATOR,
-            "kind": "local_ci_run",
+            "kind": CI_COMPOSITE_KIND if self.recovery is not None else "local_ci_run",
             "run_id": self.run_id,
             "state": self.state,
             "result": self.result,
@@ -210,6 +220,11 @@ class RunReport:
         }
         if self.selection is not None:
             payload["selection"] = self.selection
+        if self.proof_version is not None:
+            payload["proof_version"] = self.proof_version
+        if self.recovery is not None:
+            payload["recovery"] = self.recovery
+            payload["coverage"] = "full_contract" if self.result == "covered" else "incomplete"
         return payload
 
 
@@ -524,7 +539,13 @@ def _terminate(process: subprocess.Popen[bytes]) -> None:
 
 
 def _run_step(
-    step: PlannedStep, root: Path, log_path: Path, env: dict[str, str], timeout: float
+    step: PlannedStep,
+    root: Path,
+    log_path: Path,
+    env: dict[str, str],
+    timeout: float,
+    *,
+    proof_logging: bool = False,
 ) -> tuple[str, int | None, float, str | None]:
     """Return (status, exit_code, monotonic_duration, reason) for one command."""
     argv = ["/bin/sh", "-c", step.command] if step.mode == "shell" else shlex.split(step.command)
@@ -537,7 +558,7 @@ def _run_step(
                 cwd=root,
                 env=env,
                 stdin=subprocess.DEVNULL,
-                stdout=fd,
+                stdout=subprocess.DEVNULL if proof_logging else fd,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
@@ -554,6 +575,19 @@ def _run_step(
                 monotonic() - started,
                 f"exceeded {timeout:g}s step timeout",
             )
+        if proof_logging:
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                return "fail", code, monotonic() - started, "process group still active after step"
+            os.write(
+                fd,
+                (
+                    f"devxkit ci: command exited {code}; output discarded for recovery proof\n"
+                ).encode(),
+            )
         return ("pass" if code == 0 else "fail"), code, monotonic() - started, None
     finally:
         os.close(fd)
@@ -567,6 +601,7 @@ def run_ci(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     base: str | None = None,
     selective: bool = False,
+    recover_from: str | None = None,
 ) -> RunReport:
     """Run the project contract at the exact expected HEAD. Raises CiRefusal before any run.
 
@@ -575,6 +610,10 @@ def run_ci(
     any ambiguity falls back to the full gate with recorded reasons. A
     selective PASS is never a full-gate PASS: ``mode`` records the difference.
     """
+    from . import recovery
+
+    if recover_from is not None and (selective or base is not None):
+        raise CiRefusal(["recovery_requires_full_contract"])
     if not _FULL_SHA.fullmatch(expected_head):
         raise CiRefusal(["invalid_expected_head: a full lowercase 40-hex commit SHA is required"])
     if not 0 < timeout_seconds <= MAX_TIMEOUT_SECONDS:
@@ -592,9 +631,27 @@ def run_ci(
         decision = selective_decision(ws, base)
     selection_evidence = decision.as_json() if decision is not None else None
 
+    env, scrubbed = _child_env()
+    recovery_plan = (
+        recovery.plan(ws, evidence_base, recover_from, env) if recover_from is not None else None
+    )
+    contract = None
+    contract_problem = None
+    if not selective:
+        try:
+            contract = recovery.load_contract(ws)
+            if contract is not None:
+                recovery.check_index(ws)
+        except (OSError, ValueError, CiRefusal):
+            if recovery_plan is not None:
+                raise CiRefusal(
+                    ["recovery contract or worktree changed before execution"]
+                ) from None
+            contract = None
+            contract_problem = "recovery contract or index could not be verified"
+
     run_id = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{ws.head[:12]}-{uuid.uuid4().hex[:6]}"
     run_dir = prepare_evidence_dir(evidence_base or default_evidence_base(), ws.root, run_id)
-    env, scrubbed = _child_env()
     report = RunReport(
         run_id=run_id,
         state="running",
@@ -605,10 +662,15 @@ def run_ci(
         evidence_dir=run_dir,
         started_at=datetime.now(UTC).isoformat(timespec="seconds"),
         scrubbed_env_count=scrubbed,
-        mode=decision.mode if decision is not None else "full",
+        mode="composite" if recovery_plan else (decision.mode if decision else "full"),
+        proof_version=recovery.PROOF_VERSION if contract is not None else None,
+        recovery=recovery_plan.as_json(ws) if recovery_plan else None,
         selection=selection_evidence,
         steps=[StepResult(s.index, s.command, s.mode, "not_run") for s in ws.steps],
     )
+    if contract_problem:
+        for entry in report.steps:
+            entry.proof_reason = contract_problem
     selected = (
         set(decision.selected) if decision is not None and decision.mode == "selective" else None
     )
@@ -640,8 +702,50 @@ def run_ci(
             stop_reason = f"not run: drift before step {step.index}"
             atomic_write_json(result_path, report.as_json())
             continue
+        if recovery_plan is not None and position < len(recovery_plan.reused):
+            original = recovery_plan.reused[position]
+            entry.status, entry.exit_code = "reused", 0
+            entry.proof = original["proof"]
+            entry.provenance = {
+                "run_id": recovery_plan.source,
+                "receipt_sha256": recovery_plan.receipt_sha256,
+                "step": step.index,
+                "log": original["log"],
+            }
+            atomic_write_json(result_path, report.as_json())
+            continue
+        declaration = contract.steps.get(step.index) if contract else None
+        before = None
+        if contract is not None and declaration is not None:
+            try:
+                before = contract.snapshot(ws, step, env)
+            except (OSError, ValueError):
+                entry.proof_reason = "step inputs or tools could not be fingerprinted"
+        if recovery_plan is not None and position == len(recovery_plan.reused):
+            try:
+                checked = recovery.plan(
+                    ws, evidence_base, recovery_plan.source, env, active_run=run_id
+                )
+                if checked != recovery_plan:
+                    raise CiRefusal(["recovery plan changed before execution"])
+            except CiRefusal:
+                entry.status, entry.reason = "drift", "recovery plan changed before execution"
+                report.result = "drift"
+                stop_reason = f"not run: drift before step {step.index}"
+                continue
+        recovery_files = None
+        if recovery_plan is not None and contract is not None:
+            try:
+                recovery_files = contract.files(ws.root)
+            except (OSError, ValueError):
+                entry.status, entry.reason = "drift", "unsafe declared path before execution"
+                report.result = "drift"
+                stop_reason = f"not run: drift before step {step.index}"
+                continue
         log_path = run_dir / f"step-{step.index:02d}.log"
-        status, code, duration, reason = _run_step(step, ws.root, log_path, env, timeout_seconds)
+        status, code, duration, reason = _run_step(
+            step, ws.root, log_path, env, timeout_seconds, proof_logging=contract is not None
+        )
         entry.exit_code, entry.duration_seconds, entry.reason = code, round(duration, 3), reason
         entry.log = _log_summary(log_path)
         entry.status = status
@@ -652,6 +756,37 @@ def run_ci(
                 drift = "unable to re-verify HEAD and tree"
             if drift:
                 entry.status, entry.reason = "drift", drift
+        if (
+            contract is not None
+            and declaration is not None
+            and before is not None
+            and entry.status in ("pass", "fail")
+            and code is not None
+            and code >= 0
+            and reason is None
+        ):
+            try:
+                after = contract.snapshot(ws, step, env)
+                entry.proof, entry.proof_reason = recovery.record_step(
+                    declaration, before, after, entry.status == "pass"
+                )
+            except (OSError, ValueError):
+                entry.proof_reason = "step outputs or tools could not be fingerprinted"
+        if recovery_files is not None and entry.status == "pass" and contract is not None:
+            try:
+                after_files = contract.files(ws.root)
+                outputs = declaration.outputs if declaration is not None else ()
+                if any(after_files[path] is None for path in outputs) or any(
+                    after_files[path] != previous
+                    for path, previous in recovery_files.items()
+                    if path not in outputs
+                ):
+                    raise recovery.ProofUnavailable("declared resources changed unexpectedly")
+            except (OSError, ValueError):
+                entry.status, entry.reason = (
+                    "drift",
+                    "declared outputs missing or resources changed",
+                )
         if entry.status != "pass":
             report.result = (
                 "timeout"
@@ -667,12 +802,42 @@ def run_ci(
         final_drift = _drift(ws)
     except CiRefusal:
         final_drift = "unable to re-verify HEAD and tree"
+    if final_drift and (contract is not None or report.result == "incomplete"):
+        report.result = "drift"
     if report.result == "incomplete":
-        report.result = "drift" if final_drift else "pass"
+        report.result = "pass"
+        if recovery_plan is not None:
+            try:
+                checked = recovery.plan(
+                    ws, evidence_base, recovery_plan.source, env, active_run=run_id
+                )
+                if (
+                    checked.receipt_sha256 != recovery_plan.receipt_sha256
+                    or checked.reused[: len(recovery_plan.reused)] != recovery_plan.reused
+                ):
+                    raise CiRefusal(["recovery proof changed during execution"])
+                report.result = "covered"
+            except CiRefusal:
+                report.result = "drift"
+                assert report.recovery is not None
+                report.recovery["verification"] = (
+                    "source lineage or reusable proof changed during execution"
+                )
+
     report.duration_seconds = round(monotonic() - run_started, 3)
     report.finished_at = datetime.now(UTC).isoformat(timespec="seconds")
     report.state = "complete"
     atomic_write_json(result_path, report.as_json())
+    if (
+        contract is not None
+        and recovery_plan is None
+        and report.result == "fail"
+        and result_path.stat().st_size <= recovery.MAX_RECEIPT
+    ):
+        receipt = recovery.read_file(result_path, private=True, limit=recovery.MAX_RECEIPT)[0]
+        atomic_write_json(
+            run_dir / "recovery-seal.json", {"sha256": hashlib.sha256(receipt).hexdigest()}
+        )
     return report
 
 
@@ -694,7 +859,7 @@ def _drift(ws: Workspace) -> str | None:
 
 
 def exit_code_for(report: RunReport) -> int:
-    return {"pass": 0, "timeout": EXIT_TIMEOUT}.get(report.result, EXIT_FAIL)
+    return {"pass": 0, "covered": 0, "timeout": EXIT_TIMEOUT}.get(report.result, EXIT_FAIL)
 
 
 # ------------------------------------------------------------------ status
@@ -711,8 +876,15 @@ def load_latest(
         _require_private(repo_dir)
     except CiRefusal as error:
         return None, error.reasons[0]
-    runs = sorted(p.name for p in repo_dir.iterdir() if p.is_dir())
-    chosen = run_id or (runs[-1] if runs else None)
+    runs = {}
+    try:
+        for directory in repo_dir.iterdir():
+            info = directory.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                runs[directory.name] = (info.st_mtime_ns, directory.name)
+    except OSError:
+        return None, "unable to list local CI evidence"
+    chosen = run_id or (max(runs, key=runs.__getitem__) if runs else None)
     if chosen is None or chosen not in runs:
         return None, "requested run not found" if run_id else "no local CI evidence"
     try:

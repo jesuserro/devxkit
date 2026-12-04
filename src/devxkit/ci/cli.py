@@ -9,7 +9,7 @@ import typer
 
 from devxkit.output import JSON_OUTPUT_OPTION, echo_json
 
-from . import runner
+from . import recovery, runner
 from .selection import SelectionDecision
 
 app = typer.Typer(
@@ -31,6 +31,10 @@ BaseOption = Annotated[
         help="Explicit full SHA of the selective diff base (requires --selective).",
     ),
 ]
+RecoveryOption = Annotated[
+    str | None,
+    typer.Option("--recover-from", help="Preview recovery from this exact failed run ID."),
+]
 SelectiveOption = Annotated[
     bool,
     typer.Option(
@@ -43,13 +47,14 @@ SelectiveOption = Annotated[
 ]
 
 
-def _refuse(reasons: list[str], as_json: bool) -> None:
+def _refuse(reasons: list[str], as_json: bool, *, composite: bool = False) -> None:
     if as_json:
         echo_json(
             {
                 "schema_version": runner.CI_SCHEMA_VERSION,
                 "generator": runner.CI_GENERATOR,
-                "kind": "local_ci_run",
+                "kind": runner.CI_COMPOSITE_KIND if composite else "local_ci_run",
+                **({"mode": "composite", "coverage": "incomplete"} if composite else {}),
                 "result": "refused",
                 "scope": "local",
                 "hosted_checks": "not_evaluated",
@@ -72,6 +77,8 @@ def plan_command(
     ] = None,
     base: BaseOption = None,
     selective: SelectiveOption = False,
+    recover_from: RecoveryOption = None,
+    evidence_dir: EvidenceOption = None,
     as_json: JSON_OUTPUT_OPTION = False,
 ) -> None:
     """Show what `ci run` would execute. Read-only; runs nothing, writes nothing."""
@@ -79,6 +86,23 @@ def plan_command(
         ws = runner.inspect_workspace(Path.cwd(), expected_head)
     except runner.CiRefusal as error:
         _refuse(error.reasons, as_json)
+        return
+    if recover_from is not None:
+        if expected_head is None or selective or base is not None:
+            _refuse(["recovery plan requires --expected-head and the full contract"], as_json)
+            return
+        try:
+            plan = recovery.plan(ws, evidence_dir, recover_from, runner._child_env()[0])
+        except runner.CiRefusal as error:
+            _refuse(error.reasons, as_json)
+            return
+        data = plan.as_json(ws)
+        if as_json:
+            echo_json(runner.plan_json(ws, expected_head) | {"mode": "composite", "recovery": data})
+        else:
+            typer.echo(f"Recovery at {ws.head} from {recover_from}")
+            typer.echo(f"Reuse steps {data['reuse']}; execute steps {data['execute']}")
+            typer.echo(plan.reason)
         return
     decision: SelectionDecision | None = None
     if selective or base is not None:
@@ -174,6 +198,47 @@ def run_command(
         raise typer.Exit(code=code)
 
 
+@app.command("recover")
+def recover_command(
+    source_run_id: Annotated[str, typer.Argument(help="Original failed full run ID.")],
+    expected_head: Annotated[
+        str, typer.Option("--expected-head", help="Required exact commit SHA.")
+    ],
+    timeout_seconds: Annotated[
+        float, typer.Option("--timeout-seconds")
+    ] = runner.DEFAULT_TIMEOUT_SECONDS,
+    evidence_dir: EvidenceOption = None,
+    as_json: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Recover a declared full contract at its original exact HEAD.
+
+    Exit 0 when the composite covers the full contract, 1 on failure or drift,
+    2 on refusal, and 124 on timeout. A completed composite is local coverage.
+    """
+    try:
+        report = runner.run_ci(
+            Path.cwd(),
+            expected_head,
+            evidence_base=evidence_dir,
+            timeout_seconds=timeout_seconds,
+            recover_from=source_run_id,
+        )
+    except runner.CiRefusal as error:
+        _refuse(error.reasons, as_json, composite=True)
+        return
+    except OSError as error:
+        _refuse(
+            [f"evidence_error: {error.strerror or type(error).__name__}"], as_json, composite=True
+        )
+        return
+    if as_json:
+        echo_json(report.as_json(), sort_keys=True)
+    else:
+        typer.echo(render_report(report.as_json()), nl=False)
+    if code := runner.exit_code_for(report):
+        raise typer.Exit(code=code)
+
+
 @app.command("status")
 def status_command(
     run_id: Annotated[
@@ -185,7 +250,7 @@ def status_command(
     """Show the latest local CI evidence for this worktree (read-only).
 
     Exit 0 only for a complete local full-gate PASS at the current HEAD;
-    selective evidence always exits 1. A local PASS is never a hosted GitHub
+    selective and composite evidence always exit 1. A local PASS is never a hosted GitHub
     check result.
     """
     try:
@@ -212,7 +277,7 @@ def status_command(
     current = payload.get("head") == ws.head and payload.get("tree") == ws.tree
     # Legacy evidence (pre-v1.10) has no "mode" and is a full gate by construction.
     mode = payload.get("mode", "full")
-    mode_recognized = mode in ("full", "selective")
+    mode_recognized = mode in ("full", "selective") and payload.get("kind") == "local_ci_run"
     out = {
         "schema_version": runner.CI_SCHEMA_VERSION,
         "generator": f"{runner.CI_GENERATOR} status",
@@ -223,6 +288,7 @@ def status_command(
         "current_dirty": ws.dirty,
         "mode": mode,
         "full_gate": mode_recognized and mode == "full",
+        "coverage": payload.get("coverage") if mode == "composite" else None,
         "evidence": payload,
     }
     if as_json:
@@ -230,6 +296,8 @@ def status_command(
     else:
         typer.echo(render_report(payload), nl=False)
         typer.echo(f"matches current HEAD: {'yes' if current else 'NO'}")
+        if mode == "composite":
+            typer.echo("coverage is historical")
         if mode == "selective":
             typer.echo("mode: selective evidence is NOT a full-gate PASS")
     ok = (
@@ -253,6 +321,8 @@ def render_report(data: dict) -> str:
     headline = f"devxkit ci run {data.get('run_id', '?')}: {str(data.get('result')).upper()}"
     if mode == "selective":
         headline += "  (selective; NOT a full-gate PASS)"
+    if mode == "composite":
+        headline += f"  (composite coverage: {data.get('coverage')})"
     lines = [headline]
     lines.append(f"HEAD {data.get('head')}  tree {data.get('tree')}")
     for step in data.get("steps", []):
@@ -263,6 +333,12 @@ def render_report(data: dict) -> str:
             f"  {step['status'].upper():7} {step['command']} (exit {step.get('exit_code')}{timing})"
             f"{extra}"
         )
+    lineage = data.get("recovery")
+    if isinstance(lineage, dict):
+        lines.append(f"source run: {lineage.get('source_run_id')}")
+        lines.append(f"recovery decision: {lineage.get('reason')}")
+        if lineage.get("verification"):
+            lines.append(str(lineage["verification"]))
     selection = data.get("selection")
     if isinstance(selection, dict) and selection.get("requested"):
         if selection.get("mode") == "selective":
