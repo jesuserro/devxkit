@@ -152,7 +152,9 @@ bytes without changing the workstation catalog.
   Opt-in `--selective --base <sha>` runs only the commands the committed
   impact contract selects, with fail-closed full fallback and `mode`-marked
   evidence. Opt-in exact-step recovery reuses verified steps from an original
-  failure at the same SHA and records composite local coverage
+  failure at the same SHA. After a metadata-only amend, opt-in
+  `--tree-equivalent` can reuse eligible steps from a sealed successful
+  full run. Both recovery modes record composite local coverage
   ([details](docs/local-ci.md), [hosted design](docs/hosted-gates.md)).
 - `devxkit event poll|run-once|status` — bounded durable event ledger over
   existing native sources (hosted CI runs, task readiness, local CI evidence,

@@ -136,6 +136,14 @@ same clean worktree and evidence directory. Report the source and composite
 run IDs and which steps were reused. Composite coverage is local evidence and
 cannot satisfy a requested single full execution or a hosted gate.
 
+After an operator's metadata-only amend, add `--tree-equivalent` to the
+preview and recovery commands and set `--expected-head` to the new SHA. Use
+the sealed successful full run from before the amend as the source. Reuse
+requires each prefix step to declare `metadata_independent = true` in the
+committed recovery contract. Report both SHAs and trees and the steps that
+executed at the target. Use an ordinary full run for exact-target single-run
+evidence.
+
 For an explicitly prepared DevXKit slice, fill its `pr-body.md` and use
 `devxkit agent validate <issue>` as the canonical configured gate; do not first run
 the same full commands manually. That command may write closure artifacts when

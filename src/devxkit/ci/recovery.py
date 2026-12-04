@@ -1,4 +1,4 @@
-"""Private, bounded proof for same-worktree, same-revision CI recovery."""
+"""Private, bounded proof for same-worktree CI recovery."""
 
 from __future__ import annotations
 
@@ -88,6 +88,7 @@ class StepContract:
     outputs: tuple[str, ...]
     tools: tuple[str, ...]
     retry_safe: bool
+    metadata_independent: bool
 
 
 @dataclass(frozen=True)
@@ -174,15 +175,19 @@ def load_contract(ws: runner.Workspace) -> Contract | None:
     owners: dict[str, int] = {}
     for entry in config["steps"]:
         fields = {"index", "inputs", "outputs", "tools", "retry_safe"}
-        if not isinstance(entry, dict) or set(entry) != fields:
+        if not isinstance(entry, dict) or not fields <= entry.keys() <= fields | {
+            "metadata_independent"
+        }:
             raise ProofUnavailable("invalid recovery step declaration")
         index = entry["index"]
         retry_safe = entry["retry_safe"]
+        metadata_independent = entry.get("metadata_independent", False)
         if (
             type(index) is not int
             or not 1 <= index <= len(ws.steps)
             or index in steps
             or type(retry_safe) is not bool
+            or type(metadata_independent) is not bool
         ):
             raise ProofUnavailable("invalid or duplicate recovery step index")
         inputs, outputs, tools = (_strings(entry, key) for key in ("inputs", "outputs", "tools"))
@@ -191,7 +196,7 @@ def load_contract(ws: runner.Workspace) -> Contract | None:
         if any(path in owners for path in outputs):
             raise ProofUnavailable("output has multiple declared writers")
         owners.update(dict.fromkeys(outputs, index))
-        steps[index] = StepContract(inputs, outputs, tools, retry_safe)
+        steps[index] = StepContract(inputs, outputs, tools, retry_safe, metadata_independent)
         paths.update((*inputs, *outputs))
     if len(paths) > 64:
         raise ProofUnavailable("too many declared recovery paths")
@@ -235,6 +240,8 @@ class RecoveryPlan:
     receipt_sha256: str
     reused: tuple[dict, ...]
     reason: str
+    source_head: str
+    tree_equivalent: bool
 
     def as_json(self, ws: runner.Workspace) -> dict[str, Any]:
         return {
@@ -243,6 +250,11 @@ class RecoveryPlan:
             "reuse": [step["index"] for step in self.reused],
             "execute": [step.index for step in ws.steps[len(self.reused) :]],
             "reason": self.reason,
+            "source_head": self.source_head,
+            "target_head": ws.head,
+            "source_tree": ws.tree,
+            "target_tree": ws.tree,
+            "tree_equivalent": self.tree_equivalent,
         }
 
 
@@ -266,6 +278,86 @@ def check_index(ws: runner.Workspace) -> None:
         raise ProofUnavailable("worktree identity drift")
 
 
+def _commit_parents(ws: runner.Workspace, head: str) -> list[str]:
+    if not runner._FULL_SHA.fullmatch(head) or (
+        runner._git(ws.root, "--no-replace-objects", "rev-parse", f"{head}^{{commit}}").strip()
+        != head
+    ):
+        raise ProofUnavailable("source or target is not an exact commit")
+    if (
+        runner._git(ws.root, "--no-replace-objects", "rev-parse", f"{head}^{{tree}}").strip()
+        != ws.tree
+    ):
+        raise ProofUnavailable("source and target trees differ")
+    return runner._git(
+        ws.root,
+        "--no-replace-objects",
+        "show",
+        "-s",
+        "--no-notes",
+        "--no-show-signature",
+        "--format=%P",
+        head,
+        "--",
+    ).split()
+
+
+def tree_context(ws: runner.Workspace) -> dict[str, Any]:
+    """Fingerprint the Git context with only the checked-out branch tip normalized."""
+    check_index(ws)
+    if ws.branch is None:
+        raise ProofUnavailable("tree-equivalent evidence requires a named branch")
+    branch = f"refs/heads/{ws.branch}"
+    if any(
+        key in os.environ for key in ("GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE")
+    ):
+        raise ProofUnavailable("Git history overrides are unsupported")
+    grafts = runner._git(
+        ws.root, "rev-parse", "--path-format=absolute", "--git-path", "info/grafts"
+    )
+    if os.path.lexists(grafts.rstrip("\n")) or (
+        runner._git(ws.root, "rev-parse", "--is-shallow-repository").strip() != "false"
+    ):
+        raise ProofUnavailable("grafted or shallow history is unsupported")
+    if any(
+        entry.startswith("160000 ")
+        for entry in runner._git(ws.root, "ls-files", "--stage", "-z").split("\0")
+    ):
+        raise ProofUnavailable("submodule state is outside the tree proof")
+    if runner._git(ws.root, "symbolic-ref", "--no-recurse", "HEAD").strip() != branch:
+        raise ProofUnavailable("checked-out branch changed")
+    refs = runner._git(
+        ws.root, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"
+    ).split("\n")
+    other_refs = []
+    found = False
+    for ref in filter(None, refs):
+        name, oid, symbolic = ref.split("\0")
+        if name.startswith("refs/replace/"):
+            raise ProofUnavailable("Git replacement refs are unsupported")
+        if name == branch:
+            if oid != ws.head or symbolic:
+                raise ProofUnavailable("checked-out branch changed")
+            found = True
+        else:
+            other_refs.append(ref)
+    if not found:
+        raise ProofUnavailable("checked-out branch ref is missing")
+    git_dirs = []
+    for option in ("--git-dir", "--git-common-dir"):
+        path = Path(
+            runner._git(ws.root, "rev-parse", "--path-format=absolute", option).rstrip("\n")
+        )
+        identity = path.stat()
+        git_dirs.append([str(path), identity.st_dev, identity.st_ino])
+    return {
+        "version": 1,
+        "parents": _commit_parents(ws, ws.head),
+        "refs_sha256": digest(other_refs),
+        "repository_sha256": digest(git_dirs),
+    }
+
+
 def plan(
     ws: runner.Workspace,
     evidence_base: Path | None,
@@ -273,8 +365,9 @@ def plan(
     env: dict[str, str],
     *,
     active_run: str | None = None,
+    tree_equivalent: bool = False,
 ) -> RecoveryPlan:
-    """Verify an original completed failed run and its reusable ordered prefix."""
+    """Verify the original full run and its reusable ordered prefix."""
     try:
         if ws.blockers:
             raise runner.CiRefusal(list(ws.blockers))
@@ -301,20 +394,25 @@ def plan(
         seal, _ = read_file(run_dir / "recovery-seal.json", private=True, limit=128)
         if json.loads(seal) != {"sha256": receipt_sha}:
             raise ProofUnavailable("source receipt hash mismatch")
+        source_head = payload.get("head") if tree_equivalent else ws.head
+        if not isinstance(source_head, str) or not runner._FULL_SHA.fullmatch(source_head):
+            raise ProofUnavailable("invalid source commit")
+        if tree_equivalent and source_head == ws.head:
+            raise ProofUnavailable("tree-equivalent recovery requires a different source commit")
         expected = {
             "schema_version": runner.CI_SCHEMA_VERSION,
             "kind": "local_ci_run",
             "mode": "full",
             "state": "complete",
-            "result": "fail",
+            "result": "pass" if tree_equivalent else "fail",
             "proof_version": PROOF_VERSION,
             "run_id": source,
             "worktree": str(ws.root),
             "evidence_dir": str(run_dir),
             "branch": ws.branch,
-            "head": ws.head,
-            "expected_head": ws.head,
-            "final_head": ws.head,
+            "head": source_head,
+            "expected_head": source_head,
+            "final_head": source_head,
             "tree": ws.tree,
             "final_tree": ws.tree,
             "config_sha256": ws.config_sha256,
@@ -324,13 +422,24 @@ def plan(
             or type(payload.get("proof_version")) is not int
             or any(payload.get(k) != v for k, v in expected.items())
         ):
-            raise ProofUnavailable(
-                "source is not an exact completed full failure with recovery proof"
-            )
+            result = "success" if tree_equivalent else "failure"
+            raise ProofUnavailable(f"source is not a matching completed full {result} with proof")
         contract = load_contract(ws)
         if contract is None:
             raise ProofUnavailable("recovery is undeclared")
         check_index(ws)
+        if tree_equivalent:
+            source_context = payload.get("tree_proof")
+            if (
+                not isinstance(source_context, dict)
+                or type(source_context.get("version")) is not int
+            ):
+                raise ProofUnavailable("source lacks current tree-equivalent proof")
+            context = tree_context(ws)
+            if _commit_parents(ws, source_head) != context["parents"]:
+                raise ProofUnavailable("source and target commit parents differ")
+            if source_context != context:
+                raise ProofUnavailable("Git ref or history context changed")
         contract.files(ws.root)
         steps = payload.get("steps")
         if not isinstance(steps, list) or len(steps) != len(ws.steps):
@@ -364,6 +473,8 @@ def plan(
             if entry.get("log") != log:
                 raise ProofUnavailable(f"source log integrity check failed for step {step.index}")
             if status == "fail":
+                if tree_equivalent:
+                    raise ProofUnavailable("successful source contains a failed step")
                 failed = True
                 declaration = contract.steps.get(step.index)
                 if (
@@ -373,14 +484,15 @@ def plan(
                     or entry.get("proof") != {"retry_safe": True}
                 ):
                     raise ProofUnavailable(f"source step {step.index} has ambiguous cleanup")
-        if not failed:
+        if not failed and not tree_equivalent:
             raise ProofUnavailable("source failure is missing")
         _check_newer_runs(ws, run_dir, active_run)
-        return _prefix(ws, contract, source, receipt_sha, steps, env)
-    except (OSError, ValueError, RecursionError) as error:
+        reused, reason = _prefix(ws, contract, steps, env, tree_equivalent=tree_equivalent)
+        return RecoveryPlan(source, receipt_sha, reused, reason, source_head, tree_equivalent)
+    except (OSError, ValueError, RecursionError, runner.CiRefusal) as error:
         detail = (
             str(error)
-            if isinstance(error, ProofUnavailable)
+            if isinstance(error, (ProofUnavailable, runner.CiRefusal))
             else "missing or unreadable recovery proof"
         )
         raise runner.CiRefusal([f"recovery_unavailable: {detail}"]) from error
@@ -439,11 +551,11 @@ def _check_newer_runs(ws: runner.Workspace, source: Path, active_run: str | None
 def _prefix(
     ws: runner.Workspace,
     contract: Contract,
-    source: str,
-    receipt_sha: str,
     steps: list[dict],
     env: dict[str, str],
-) -> RecoveryPlan:
+    *,
+    tree_equivalent: bool,
+) -> tuple[tuple[dict, ...], str]:
     reused: list[dict] = []
     for step, entry in zip(ws.steps, steps, strict=True):
         if entry["status"] != "pass":
@@ -452,6 +564,9 @@ def _prefix(
         declaration = contract.steps.get(step.index)
         if declaration is None:
             reason = f"step {step.index} has no declared proof"
+            break
+        if tree_equivalent and not declaration.metadata_independent:
+            reason = f"step {step.index} is not declared metadata-independent"
             break
         try:
             now = contract.snapshot(ws, step, env)
@@ -479,5 +594,5 @@ def _prefix(
             break
         reused.append(entry)
     else:
-        raise ProofUnavailable("source has no failed step")
-    return RecoveryPlan(source, receipt_sha, tuple(reused), reason)
+        reason = "all steps have matching tree-equivalent proof"
+    return tuple(reused), reason

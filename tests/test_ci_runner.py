@@ -339,6 +339,8 @@ def test_catalog_lists_ci_commands_with_effects() -> None:
     assert entries["devxkit ci plan"].effects == ("READ_ONLY",)
     assert entries["devxkit ci status"].effects == ("READ_ONLY",)
     assert "EXECUTES" in entries["devxkit ci run"].effects
+    assert entries["devxkit ci recover"].effects == ("WRITES", "EXECUTES")
+    assert "--tree-equivalent" in entries["devxkit ci recover"].help
 
 
 def test_status_dirty_checkout_never_passes(tmp_path: Path, evidence: Path, monkeypatch) -> None:

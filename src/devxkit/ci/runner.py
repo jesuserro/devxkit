@@ -183,6 +183,7 @@ class RunReport:
     mode: str = "full"  # full | selective | composite
     selection: dict[str, Any] | None = None
     proof_version: int | None = None
+    tree_proof: dict[str, Any] | None = None
     recovery: dict[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
@@ -222,6 +223,8 @@ class RunReport:
             payload["selection"] = self.selection
         if self.proof_version is not None:
             payload["proof_version"] = self.proof_version
+        if self.tree_proof is not None:
+            payload["tree_proof"] = self.tree_proof
         if self.recovery is not None:
             payload["recovery"] = self.recovery
             payload["coverage"] = "full_contract" if self.result == "covered" else "incomplete"
@@ -602,6 +605,7 @@ def run_ci(
     base: str | None = None,
     selective: bool = False,
     recover_from: str | None = None,
+    tree_equivalent: bool = False,
 ) -> RunReport:
     """Run the project contract at the exact expected HEAD. Raises CiRefusal before any run.
 
@@ -614,6 +618,8 @@ def run_ci(
 
     if recover_from is not None and (selective or base is not None):
         raise CiRefusal(["recovery_requires_full_contract"])
+    if tree_equivalent and recover_from is None:
+        raise CiRefusal(["tree_equivalent_requires_source"])
     if not _FULL_SHA.fullmatch(expected_head):
         raise CiRefusal(["invalid_expected_head: a full lowercase 40-hex commit SHA is required"])
     if not 0 < timeout_seconds <= MAX_TIMEOUT_SECONDS:
@@ -633,7 +639,9 @@ def run_ci(
 
     env, scrubbed = _child_env()
     recovery_plan = (
-        recovery.plan(ws, evidence_base, recover_from, env) if recover_from is not None else None
+        recovery.plan(ws, evidence_base, recover_from, env, tree_equivalent=tree_equivalent)
+        if recover_from is not None
+        else None
     )
     contract = None
     contract_problem = None
@@ -649,6 +657,15 @@ def run_ci(
                 ) from None
             contract = None
             contract_problem = "recovery contract or index could not be verified"
+
+    tree_proof = None
+    if (
+        recovery_plan is None
+        and contract is not None
+        and any(step.metadata_independent for step in contract.steps.values())
+    ):
+        with contextlib.suppress(OSError, ValueError, CiRefusal):
+            tree_proof = recovery.tree_context(ws)
 
     run_id = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{ws.head[:12]}-{uuid.uuid4().hex[:6]}"
     run_dir = prepare_evidence_dir(evidence_base or default_evidence_base(), ws.root, run_id)
@@ -708,6 +725,8 @@ def run_ci(
             entry.proof = original["proof"]
             entry.provenance = {
                 "run_id": recovery_plan.source,
+                "head": recovery_plan.source_head,
+                "tree": ws.tree,
                 "receipt_sha256": recovery_plan.receipt_sha256,
                 "step": step.index,
                 "log": original["log"],
@@ -724,7 +743,12 @@ def run_ci(
         if recovery_plan is not None and position == len(recovery_plan.reused):
             try:
                 checked = recovery.plan(
-                    ws, evidence_base, recovery_plan.source, env, active_run=run_id
+                    ws,
+                    evidence_base,
+                    recovery_plan.source,
+                    env,
+                    active_run=run_id,
+                    tree_equivalent=tree_equivalent,
                 )
                 if checked != recovery_plan:
                     raise CiRefusal(["recovery plan changed before execution"])
@@ -809,7 +833,12 @@ def run_ci(
         if recovery_plan is not None:
             try:
                 checked = recovery.plan(
-                    ws, evidence_base, recovery_plan.source, env, active_run=run_id
+                    ws,
+                    evidence_base,
+                    recovery_plan.source,
+                    env,
+                    active_run=run_id,
+                    tree_equivalent=tree_equivalent,
                 )
                 if (
                     checked.receipt_sha256 != recovery_plan.receipt_sha256
@@ -824,6 +853,11 @@ def run_ci(
                     "source lineage or reusable proof changed during execution"
                 )
 
+    if tree_proof is not None and report.result == "pass":
+        with contextlib.suppress(OSError, ValueError, CiRefusal):
+            if recovery.tree_context(ws) == tree_proof:
+                report.tree_proof = tree_proof
+
     report.duration_seconds = round(monotonic() - run_started, 3)
     report.finished_at = datetime.now(UTC).isoformat(timespec="seconds")
     report.state = "complete"
@@ -831,7 +865,7 @@ def run_ci(
     if (
         contract is not None
         and recovery_plan is None
-        and report.result == "fail"
+        and (report.result == "fail" or report.tree_proof is not None)
         and result_path.stat().st_size <= recovery.MAX_RECEIPT
     ):
         receipt = recovery.read_file(result_path, private=True, limit=recovery.MAX_RECEIPT)[0]

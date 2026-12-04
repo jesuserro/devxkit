@@ -22,7 +22,12 @@ from tests.test_ci_runner import _git, cli, make_repo
 
 
 def _fixture(
-    tmp_path: Path, *, gate: str = "test -f .ignored/ready", retry_safe: bool = True
+    tmp_path: Path,
+    *,
+    gate: str = "test -f .ignored/ready",
+    retry_safe: bool = True,
+    metadata_independent: tuple[int, ...] = (),
+    success: bool = False,
 ) -> tuple[Path, str, Path, runner.RunReport]:
     root, _ = make_repo(
         tmp_path,
@@ -54,12 +59,14 @@ def _fixture(
                 f"inputs = {json.dumps(inputs)}\noutputs = {json.dumps(outputs)}\n"
                 f"tools = {json.dumps(tools)}\nretry_safe = {str(retry_safe).lower()}\n"
             )
+            if index in metadata_independent:
+                out.write("metadata_independent = true\n")
     _git(root, "add", ".")
     _git(root, "commit", "-m", "declare recovery")
     head = _git(root, "rev-parse", "HEAD")
     base = tmp_path / "evidence"
     original = runner.run_ci(root, head, evidence_base=base)
-    assert original.result == "fail"
+    assert original.result == ("pass" if success else "fail")
     return root, head, base, original
 
 
@@ -69,15 +76,36 @@ def _plan(root: Path, base: Path, original: runner.RunReport) -> recovery.Recove
     )
 
 
-def test_cli_recovers_verified_prefix_and_preserves_receipt(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("tree_equivalent", [False, True])
+def test_cli_recovers_verified_prefix_and_preserves_receipt(
+    tmp_path: Path, monkeypatch, tree_equivalent: bool
+) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("MYSTERY", "never-persist-this-value")
-    root, head, base, original = _fixture(tmp_path, gate='echo "$MYSTERY"; test -f .ignored/ready')
+    if tree_equivalent:
+        root, old_head, base, original = _fixture(
+            tmp_path,
+            gate="git rev-parse HEAD > .ignored/executed-head",
+            metadata_independent=(1, 2, 4),
+            success=True,
+        )
+        assert (root / ".ignored/executed-head").read_text().strip() == old_head
+        head = _amend(root)
+    else:
+        root, head, base, original = _fixture(
+            tmp_path, gate='echo "$MYSTERY"; test -f .ignored/ready'
+        )
+        old_head = head
     monkeypatch.chdir(root)
     originals = {p.name: p.read_bytes() for p in original.evidence_dir.iterdir()}
     assert all(b"never-persist-this-value" not in data for data in originals.values())
     (root / ".ignored/ready").touch()
     opts = ["--expected-head", head, "--evidence-dir", str(base), "--json"]
+    if tree_equivalent:
+        assert cli.invoke(app, ["ci", "recover", original.run_id, *opts]).exit_code == 2
+        assert cli.invoke(app, ["ci", "plan", "--tree-equivalent", *opts]).exit_code == 2
+        assert cli.invoke(app, ["ci", "status", "--evidence-dir", str(base)]).exit_code == 1
+        opts.append("--tree-equivalent")
     planned = cli.invoke(app, ["ci", "plan", "--recover-from", original.run_id, *opts])
     assert planned.exit_code == 0, planned.output
     assert json.loads(planned.stdout)["recovery"]["reuse"] == [1, 2]
@@ -93,10 +121,19 @@ def test_cli_recovers_verified_prefix_and_preserves_receipt(tmp_path: Path, monk
     assert report["result"] == "covered"
     assert report["coverage"] == "full_contract"
     assert report["hosted_checks"] == "not_evaluated"
+    assert report["head"] == report["expected_head"] == report["final_head"] == head
+    assert report["recovery"]["source_head"] == old_head
+    assert report["recovery"]["target_head"] == head
+    assert report["recovery"]["source_tree"] == original.workspace.tree
+    assert report["recovery"]["target_tree"] == report["tree"]
+    assert report["recovery"]["tree_equivalent"] is tree_equivalent
+    if tree_equivalent:
+        assert (root / ".ignored/executed-head").read_text().strip() == head
     assert [s["status"] for s in report["steps"]] == ["reused", "reused", "pass", "pass"]
     provenance = report["steps"][0]["provenance"]
     assert provenance["receipt_sha256"] == hashlib.sha256(originals["result.json"]).hexdigest()
     assert provenance["log"] == original.steps[0].log
+    assert provenance["head"] == old_head
     assert (root / ".ignored/build").stat().st_mtime_ns == build_time
     assert {p.name: p.read_bytes() for p in original.evidence_dir.iterdir()} == originals
 
@@ -282,3 +319,123 @@ def test_legacy_full_failure_has_no_recovery_proof(tmp_path: Path) -> None:
     original = runner.run_ci(root, head, evidence_base=base)
     with pytest.raises(runner.CiRefusal, match="lacks current recovery proof"):
         _plan(root, base, original)
+
+
+def _amend(root: Path) -> str:
+    _git(
+        root, "commit", "--amend", "--no-edit", "--author", "Corrected <corrected@example.invalid>"
+    )
+    return _git(root, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "tree",
+        "parents",
+        "branch",
+        "detached",
+        "refs",
+        "replace",
+        "dirty",
+        "index",
+        "seal",
+        "receipt",
+        "log",
+        "missing-log",
+        "legacy",
+        "failed",
+        "same-head",
+    ],
+)
+def test_tree_equivalent_refuses_unverified_source_or_target(tmp_path: Path, change: str) -> None:
+    success = change != "failed"
+    root, old, base, original = _fixture(
+        tmp_path,
+        gate="true" if success else "false",
+        metadata_independent=(1, 2, 3, 4),
+        success=success,
+    )
+    if change == "tree":
+        (root / "tracked.txt").write_text("different\n")
+        _git(root, "add", "tracked.txt")
+    if change == "parents":
+        _git(root, "commit", "--allow-empty", "-m", "same tree but new parent")
+    if change == "branch":
+        _git(root, "switch", "-c", "different")
+    if change == "detached":
+        _git(root, "switch", "--detach")
+    head = _git(root, "rev-parse", "HEAD") if change in {"same-head", "parents"} else _amend(root)
+    if change == "refs":
+        _git(root, "tag", "added", old)
+    if change == "replace":
+        _git(root, "replace", head, old)
+    if change == "dirty":
+        (root / "untracked.txt").touch()
+    if change == "index":
+        _git(root, "update-index", "--skip-worktree", "tracked.txt")
+    seal = original.evidence_dir / "recovery-seal.json"
+    receipt = original.evidence_dir / "result.json"
+    log = original.evidence_dir / "step-04.log"
+    if change == "seal":
+        seal.unlink()
+    if change == "receipt":
+        receipt.write_bytes(receipt.read_bytes() + b"\n")
+    if change == "log":
+        log.write_text("changed suffix log")
+    if change == "missing-log":
+        log.unlink()
+    if change == "legacy":
+        payload = original.as_json()
+        del payload["tree_proof"]
+        runner.atomic_write_json(receipt, payload)
+        runner.atomic_write_json(seal, {"sha256": hashlib.sha256(receipt.read_bytes()).hexdigest()})
+    with pytest.raises(runner.CiRefusal):
+        runner.run_ci(
+            root, head, evidence_base=base, recover_from=original.run_id, tree_equivalent=True
+        )
+    assert list(original.evidence_dir.parent.iterdir()) == [original.evidence_dir]
+
+
+@pytest.mark.parametrize("change", ["none", "input", "output", "tool", "environment", "undeclared"])
+def test_tree_equivalent_revalidates_inputs_and_runtime(
+    tmp_path: Path, monkeypatch, change: str
+) -> None:
+    root, _, base, original = _fixture(
+        tmp_path,
+        gate="true",
+        metadata_independent=(2, 3, 4) if change == "undeclared" else (1, 2, 3, 4),
+        success=True,
+    )
+    head = _amend(root)
+    if change == "input":
+        (root / ".ignored/input").write_text("changed")
+    if change == "output":
+        (root / ".ignored/package").unlink()
+    if change == "tool":
+        (tmp_path / "fake-tool").write_text("#!/bin/sh\nexit 1\n")
+    if change == "environment":
+        monkeypatch.setenv("DXK_RECOVERY_TEST", "changed")
+    report = runner.run_ci(
+        root, head, evidence_base=base, recover_from=original.run_id, tree_equivalent=True
+    )
+    assert report.result == "covered"
+    count = {"none": 4, "output": 1}.get(change, 0)
+    assert [step.status for step in report.steps] == ["reused"] * count + ["pass"] * (4 - count)
+    assert report.as_json()["recovery"]["execute"] == list(range(count + 1, 5))
+
+
+def test_tree_equivalent_rechecks_git_context_after_execution(tmp_path: Path) -> None:
+    root, _, base, original = _fixture(
+        tmp_path,
+        gate="test ! -e .ignored/change-refs || git tag changed-during-recovery",
+        metadata_independent=(1, 2, 4),
+        success=True,
+    )
+    head = _amend(root)
+    (root / ".ignored/change-refs").touch()
+    report = runner.run_ci(
+        root, head, evidence_base=base, recover_from=original.run_id, tree_equivalent=True
+    )
+    assert report.result == "drift"
+    assert report.as_json()["coverage"] == "incomplete"
