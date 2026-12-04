@@ -389,6 +389,9 @@ def plan(
             raise ProofUnavailable("source is interrupted, timed out or drifted")
         if payload.get("mode") != "full" or payload.get("kind") != "local_ci_run":
             raise ProofUnavailable("source is not a single full run")
+        observation = payload.get("observation")
+        if isinstance(observation, dict) and observation.get("execution") == "parallel":
+            raise ProofUnavailable("parallel receipts cannot supply recovery proof")
         if payload.get("proof_version") != PROOF_VERSION:
             raise ProofUnavailable("source lacks current recovery proof")
         seal, _ = read_file(run_dir / "recovery-seal.json", private=True, limit=128)

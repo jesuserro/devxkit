@@ -13,12 +13,14 @@ devxkit ci observe --limit 10 --wall-budget-seconds 900 --step-budget-seconds 90
 devxkit ci observe --evidence-dir /path/to/private/ci
 ```
 
-See the [v1 JSON Schema](../src/devxkit/ci/schemas/observation.schema.v1.json)
-and [example snapshot](examples/local-ci-observation.v1.json). Consumers should
-dispatch on `kind` and `schema_version`, tolerate additional fields and treat
-unknown future state tokens as unknown. The private receipt remains schema v1
-with additive observation data. Older full receipts with no `mode` default to
-`full`. New fields without historical evidence are null.
+See the [v2 JSON Schema](../src/devxkit/ci/schemas/observation.schema.v2.json)
+and [example snapshot](examples/local-ci-observation.v2.json). The
+[v1 schema](../src/devxkit/ci/schemas/observation.schema.v1.json) describes
+snapshots emitted by DevXKit v1.17. Consumers should dispatch on `kind` and
+`schema_version`, tolerate additional fields and treat unknown future state
+tokens as unknown. The private receipt remains schema v1 with versioned
+observation data. Older full receipts with no `mode` default to `full`.
+Fields without historical evidence are null.
 
 - `current` is the latest usable receipt in the bounded worktree scan.
   `history` includes it, newest first. The default limit is 20 and the maximum
@@ -59,21 +61,33 @@ with additive observation data. Older full receipts with no `mode` default to
   recheck privacy before opening files. `recovery_summary` means child stdout
   and stderr were discarded. The output contains no command strings,
   environments, log contents or absolute evidence paths.
-- Dependency wait, resource wait, theoretical DAG critical path and observed
-  schedule critical path are null in this sequential runner. #53 can provide
-  additive measured fields and states. Dependency wait would end at readiness
-  and resource wait would measure ready-to-start intervals blocked on capacity
-  or locks. Concurrent intervals can overlap across steps and must be
-  unioned for a wall-time total. Theoretical DAG critical path ignores resource
-  contention. Observed schedule critical path requires recorded dependency and
-  scheduling evidence. Hosted job duration, billed minutes and cost are
-  separately unknown in this local view.
+- V2 adds `execution` (sequential or parallel), `limits` and `cleanup` to
+  each run. Its existing `steps` array can show several running entries at
+  once. A parallel step includes the committed `step_id`, `needs`, `group`
+  and `resources`, while the existing `id` keeps its contract-based format.
+  A step waiting to launch can show its last observed `wait_reason`.
+  Parallel teardown can publish a `stopping` phase for owned groups.
+- Dependency wait ends when the coordinator observes all prerequisites
+  passed. Resource wait measures subsequent time blocked on named resources.
+  Slot wait accounts for global or group capacity and dispatch delays.
+  When multiple constraints apply, the coordinator accounts for dependency,
+  then resource, then slot wait. Waits are sampled with monotonic time and
+  can overlap across steps. A single wall-time total cannot be obtained by
+  adding them. Parallel execution intervals end at observed group cleanup.
+  Unverified cleanup leaves the aggregate null.
+- On a complete parallel PASS, `dag_critical_path_seconds` is the longest
+  declared dependency path weighted by observed execution durations. It
+  estimates a lower bound for the same durations with unlimited slots and
+  resources. `observed_critical_path_seconds` is null because the receipt
+  does not record enough causal information to reconstruct scheduling delays.
+  Hosted job duration, billed minutes and cost are separately unknown in
+  this local view.
 
 ## Performance comparisons
 
 The current receipt is compared with the nearest older eligible receipt in the
 scan. Eligibility requires complete successful full executions, the same
-worktree scope, validation-config digest, step count, timeout, log mode, and
+worktree scope, validation-config digest, step count, timeout, execution mode, log mode, and
 host/runtime fingerprint. The fingerprint covers the local machine identity,
 operating system, Python runtime and executable path, and recognized project
 dependency manifests and lockfiles. It provides a comparison cohort.

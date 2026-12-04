@@ -401,6 +401,9 @@ def local_ci_outcome(root: Path, evidence_base: Path | None) -> SourceOutcome:
         return result
 
     if ci_result == "pass":
+        if not ci_runner.verify_parallel_pass(ws, payload):
+            result.malformed += 1
+            return refuse("malformed_evidence", "unverified parallel validation receipt")
         # Match the entire committed validation contract, not just a
         # nonempty subset of successful step records.
         if len(steps) != len(ws.steps):

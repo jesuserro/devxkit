@@ -13,6 +13,7 @@ For read-only live and historical receipts, see [CI observability](ci-observabil
 |---------|--------|
 | `devxkit ci plan [--expected-head SHA] [--base SHA --selective] [--json]` | Read-only. Lists the commands that would run, how each would be executed, any blockers, and — with `--base SHA --selective` — the changed-path impact decision (subset or full fallback, with reasons). Exit 1 when not ready; exit 2 when the selective request itself is refused. |
 | `devxkit ci run --expected-head SHA [--timeout-seconds N] [--evidence-dir DIR] [--base SHA --selective] [--json]` | Runs the commands and writes private evidence. Commands may create project artifacts. With `--base SHA --selective`, runs only the commands the committed impact contract selects (full fallback on any ambiguity). |
+| `devxkit ci plan\|run --parallel --expected-head SHA [--json]` | Previews or executes the committed bounded full graph. The preview is read-only. |
 | `devxkit ci plan --recover-from RUN_ID --expected-head SHA [--tree-equivalent] [--evidence-dir DIR] [--json]` | Verifies the source receipt and logs, then lists the verified prefix and the commands that would execute. Read-only. |
 | `devxkit ci recover RUN_ID --expected-head SHA [--tree-equivalent] [--timeout-seconds N] [--evidence-dir DIR] [--json]` | Rechecks the recovery decision, executes its suffix sequentially, and writes a new composite receipt. |
 | `devxkit ci status [--run-id ID] [--evidence-dir DIR] [--json]` | Read-only. Shows the latest (or named) evidence and whether it matches the current HEAD. Exit 0 only for a complete local **full-gate** PASS at the current HEAD; selective and composite evidence exit 1. |
@@ -362,3 +363,89 @@ fail-closed behavior working as designed, recorded by
   config/dependency/workflow changes and every ambiguity fall back to the
   full gate — which remains the only local evidence that counts for
   integration.
+
+## Bounded parallel full runs
+
+Commit the graph beside the existing validation commands and opt in at
+invocation with `ci plan --parallel` or `ci run --parallel --expected-head SHA`.
+The default execution order remains sequential. Each graph row binds a stable
+ID to the corresponding one-based command index in contract order.
+
+```toml
+[devxkit.agent.validation.parallel]
+max_parallel = 3
+groups = { checks = 2, setup = 1 }
+resources = { generated = 1, fixture_pool = 2 }
+steps = [
+  { index = 1, id = "prepare", group = "setup", needs = [], resources = [] },
+  { index = 2, id = "build", group = "checks", needs = ["prepare"], resources = ["generated"] },
+  { index = 3, id = "lint", group = "checks", needs = ["prepare"], resources = [] },
+  { index = 4, id = "smoke", group = "checks", needs = ["build"], resources = ["fixture_pool"] },
+]
+```
+
+This example binds a four-command validation contract. All fields are required,
+including empty dependency and resource lists and empty resource tables. IDs
+match `[a-z][a-z0-9_-]{0,63}`. The command count and each capacity are bounded
+to 1–1,000. Each step belongs to one named group and claims one unit of each
+listed resource. A capacity of one gives mutual exclusion. List every
+command exactly once in ascending index order, keep IDs unique, and reference
+declared resources, groups, and dependency IDs only. Cycles, duplicate
+references, undeclared fields and malformed command lists block execution.
+Audit the graph whenever the command list or isolation assumptions change.
+
+The coordinator considers ready steps in ascending command index order and
+admits the first whose group, global slots and resources are available.
+It can use a slot for a later eligible step while an earlier one waits.
+A single admission claims all its resources, preventing partial-acquisition
+deadlocks. Declare dependencies and conflicts explicitly. The scheduler has
+no project-specific knowledge of safe overlap.
+
+Parallel execution produces an ordinary `mode: full` receipt when every
+obligation runs at the target revision. Use the sequential invocation for
+selective execution and recovery. Parallel receipts cannot supply recovery
+proofs, including tree-equivalent recovery. The graph and simultaneous step
+states live in the private atomic receipt. Use [CI observability](ci-observability.md)
+for execution, wait and performance fields.
+
+### Ownership and cleanup
+
+- All `ci run` and `ci recover` invocations in this version use a nonblocking,
+  per-user worktree lock, including invocations with different evidence bases.
+  Read-only commands can run during validation. The lock lives in the
+  user-private `/tmp/devxkit-ci-locks-UID` directory and is keyed by the
+  canonical worktree path. Processes using a different user, filesystem
+  namespace, worktree, host, or runner version may not participate in the
+  same lock. Named resource capacities scope only to the current parallel run.
+- Coordinate shared ports, Docker tags/services, DB pools, caches, and
+  fixtures outside this runner, or provision isolated namespaces for each
+  worktree and external caller. A capacity declaration authorizes overlap
+  only under the isolation assumptions of that particular contract.
+- Parallel execution requires Linux with a matching `/proc` process view.
+  The coordinator checks HEAD, tree, config and Git status before launch,
+  during execution, and at completion. Checks sample workspace state. Commands
+  that temporarily change Git-visible files can be interrupted as drift.
+  Use ignored or external locations for generated state and keep other
+  worktree writers out of the run.
+- A failure, timeout, drift or caught SIGINT/SIGTERM stops new admissions.
+  The coordinator sends TERM and, after a bounded grace period, KILL to
+  owned process groups as needed. It verifies the absence of each group
+  and reaps its leader before releasing capacity. Use foreground commands
+  that keep children in the original group and implement their own
+  owned-service cleanup. Detached processes and services launched outside the
+  group are outside process-group supervision. The runner performs no global
+  Docker, database, cache or fixture deletion.
+- Abrupt coordinator loss or uncertain parallel cleanup leaves a HOLD marker
+  in the worktree lock. Later executions refuse even with a different
+  evidence base. Unknown cleanup gives a failed receipt when the coordinator
+  can publish one. If the writer crashed, use the marker's run ID and the
+  last private snapshot to investigate. The operator must independently
+  verify no runner holds the lock, all owned groups and external resources
+  are safe, and the worktree is clean before clearing the marker **in place**.
+  Keep the lock inode in place to avoid concurrent lockers using different
+  files. The marker is local to the lifetime of its filesystem and can be
+  lost when the host clears `/tmp`. Preserve the usual operator controls
+  across a reboot or namespace change.
+
+See the [v1.18 consumer handoff](runbooks/ci-parallel-handoff.md) for the
+comparison procedure and JEC/WSK adoption details.

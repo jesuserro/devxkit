@@ -1239,6 +1239,19 @@ def test_selective_receipt_is_unknown_never_pass_or_fail(
     assert payload["ci"]["mode"] == "selective"
 
 
+@pytest.mark.parametrize("cleanup", ["verified", "unknown"])
+def test_parallel_receipt_is_unknown_for_fixed_sequential_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cleanup: str
+) -> None:
+    receipt = ci_receipt(
+        SHA_A, observation={"version": 2, "execution": "parallel", "cleanup": cleanup}
+    )
+    setup_ssh(monkeypatch, tmp_path, HEAD=SHA_A, CI_RUN_JSON=json.dumps(receipt))
+    payload, code = run_ssh_confirmed(tmp_path)
+    assert payload["outcome"] == "unknown" and code == 3
+    assert "ci_parallel_receipt_is_not_fixed_worker_execution" in payload["reasons"]
+
+
 def test_legacy_receipt_without_mode_stays_a_valid_full_pass(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

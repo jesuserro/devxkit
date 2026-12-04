@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import recovery, runner, telemetry
+from . import parallel, recovery, runner, telemetry
 
 DEFAULT_HISTORY = 20
 MAX_HISTORY = 100
@@ -79,7 +79,13 @@ def _log_reference(path: Path, index: int, entry: dict) -> str | None:
 
 
 def _step(
-    entry: dict, index: int, config: str, run_observation: dict, run_state: str, path: Path
+    entry: dict,
+    index: int,
+    config: str,
+    run_observation: dict,
+    run_state: str,
+    path: Path,
+    node: parallel.Node | None,
 ) -> dict[str, Any]:
     observation = _mapping(entry.get("observation")) if run_observation else {}
     status = entry["status"]
@@ -100,11 +106,24 @@ def _step(
     return {
         "id": f"{config}:{index}",
         "index": index,
+        "step_id": node.id if node else None,
+        "needs": list(node.needs) if node else None,
+        "group": node.group if node else None,
+        "resources": list(node.resources) if node else None,
+        "wait_reason": (
+            observation["wait_reason"]
+            if node
+            and status == "not_run"
+            and observation.get("wait_reason") in ("dependency", "resource", "slot")
+            else None
+        ),
         "state": status,
         "process_state": child,
         "exit_code": exit_code if type(exit_code) is int and -255 <= exit_code <= 255 else None,
         "log_ref": _log_reference(path, index, entry),
-        "phase": phase if status == "running" and phase in ("launching", "launched") else None,
+        "phase": phase
+        if status == "running" and phase in ("launching", "launched", "stopping")
+        else None,
         "started_at": _timestamp(observation.get("started_at")),
         "finished_at": _timestamp(observation.get("finished_at")),
         "elapsed_seconds": (
@@ -125,8 +144,10 @@ def _step(
             and log_kind in ("child_output", "recovery_summary")
             else None
         ),
-        "dependency_wait_seconds": None,
-        "resource_wait_seconds": None,
+        **{
+            key: _seconds(observation.get(key)) if node else None
+            for key in ("dependency_wait_seconds", "resource_wait_seconds", "slot_wait_seconds")
+        },
     }
 
 
@@ -173,7 +194,13 @@ def _project(path: Path, ws: runner.Workspace) -> tuple[dict, tuple | None]:
     ):
         raise ValueError("invalid receipt")
     observation = _mapping(data.get("observation"))
-    if observation.get("version") != 1:
+    version = observation.get("version")
+    graph = None
+    if type(version) is int and version == 2:
+        if observation.get("execution") != "parallel" or mode != "full":
+            raise ValueError("invalid parallel receipt")
+        graph = parallel.parse(observation.get("graph"), len(entries))
+    elif type(version) is not int or version != 1:
         observation = {}
     process = (
         telemetry.process_state(observation.get("runner")) if state == "running" else "unknown"
@@ -184,7 +211,8 @@ def _project(path: Path, ws: runner.Workspace) -> tuple[dict, tuple | None]:
         else {"live": "live", "stale": "interrupted", "unknown": "unknown"}[process]
     )
     steps = [
-        _step(entry, i, config, observation, run_state, path) for i, entry in enumerate(entries, 1)
+        _step(entry, i, config, observation, run_state, path, graph.steps[i - 1] if graph else None)
+        for i, entry in enumerate(entries, 1)
     ]
     executed = [
         s["executed_seconds"]
@@ -203,6 +231,23 @@ def _project(path: Path, ws: runner.Workspace) -> tuple[dict, tuple | None]:
         "head": head,
         "matches_current_head": head == ws.head and data.get("tree") == ws.tree,
         "mode": mode,
+        "execution": "parallel" if graph else "sequential",
+        "cleanup": (
+            observation["cleanup"]
+            if graph
+            and state == "complete"
+            and observation.get("cleanup") in ("verified", "unknown")
+            else None
+        ),
+        "limits": (
+            {
+                "max_parallel": graph.max_parallel,
+                "groups": graph.groups,
+                "resources": graph.resources,
+            }
+            if graph
+            else None
+        ),
         "state": run_state,
         "result": result,
         "started_at": started_at,
@@ -211,9 +256,19 @@ def _project(path: Path, ws: runner.Workspace) -> tuple[dict, tuple | None]:
         "elapsed_seconds": telemetry.elapsed(observation.get("started_ns"))
         if process == "live"
         else None,
-        "executed_step_seconds": round(sum(executed), 3) if None not in executed else None,
+        "executed_step_seconds": (
+            _seconds(observation.get("executed_step_seconds"))
+            if graph and state == "complete"
+            else round(sum(executed), 3)
+            if None not in executed
+            else None
+        ),
         "reused_step_seconds": round(sum(reused), 3) if None not in reused else None,
-        "dag_critical_path_seconds": None,
+        "dag_critical_path_seconds": (
+            _seconds(observation.get("dag_critical_path_seconds"))
+            if graph and state == "complete" and result == "pass"
+            else None
+        ),
         "observed_critical_path_seconds": None,
         "steps": steps,
     }
@@ -226,6 +281,7 @@ def _project(path: Path, ws: runner.Workspace) -> tuple[dict, tuple | None]:
         state == "complete"
         and result == "pass"
         and mode == "full"
+        and (graph is None or view["cleanup"] == "verified")
         and runtime is not None
         and timeout is not None
         and wall is not None
@@ -241,7 +297,7 @@ def _project(path: Path, ws: runner.Workspace) -> tuple[dict, tuple | None]:
             for s, entry in zip(steps, entries, strict=True)
         )
     ):
-        key = (config, runtime, timeout, len(steps), observation.get("log_kind"))
+        key = (config, runtime, timeout, len(steps), observation.get("log_kind"), view["execution"])
     return view, key
 
 
@@ -338,7 +394,7 @@ def observe(
     )
     view = [row for row, _ in history]
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "kind": "local_ci_observation",
         "scope": "local",
         "current_head": ws.head,
