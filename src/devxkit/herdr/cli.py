@@ -22,6 +22,7 @@ from .distribution import (
 )
 from .layout import ISSUE_RE
 from .native import NativeEvidenceError, observe_native
+from .native_launch import NativeLaunchError, plan_or_launch_native
 from .observe import (
     MAX_OBSERVE_TIMEOUT,
     ExplicitEvidenceError,
@@ -30,6 +31,7 @@ from .observe import (
     sync_observers,
     verify_explicit_session,
 )
+from .osc7501 import Osc7501Error, decode_osc7501, encode_osc7501, osc7501_contract
 from .panes import collect_panes
 from .reconcile import plan_reconcile
 from .repair import plan_workspace_repair
@@ -88,6 +90,110 @@ def native_observe_command(
         typer.echo(f"HOLD: {exc}", err=True)
         raise typer.Exit(code=3) from exc
     typer.echo(json.dumps(payload, indent=2))
+
+
+@app.command("native-launch")
+def native_launch_command(
+    app_exe: Annotated[Path, typer.Option(help="Absolute path to herdr-app.exe.")],
+    machine: Annotated[str, typer.Option(help="Exact machine name in Herdr App.")],
+    space: Annotated[str, typer.Option(help="Exact App space id (from App ls).")],
+    folder: Annotated[Path, typer.Option(help="Absolute managed worktree folder for the tab.")],
+    argv: Annotated[str, typer.Option(help="JSON argv array, e.g. '[\"claude\"]'.")],
+    name: Annotated[str, typer.Option(help="Exact tab name for this task.")],
+    focus: Annotated[
+        bool,
+        typer.Option(help="Whether App should focus the new tab (default: false)."),
+    ] = False,
+    expect_layout: Annotated[
+        str,
+        typer.Option(help="Required App layout name (Capacity only)."),
+    ] = "capacity",
+    core_socket: Annotated[
+        Path | None,
+        typer.Option(help="Explicit Core profile socket, required with --apply."),
+    ] = None,
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Execute App tab.new (default: dry-run plan only)."),
+    ] = False,
+    include_local: Annotated[
+        bool,
+        typer.Option(
+            "--include-local",
+            help="Include unredacted local paths and full argv (never share that JSON).",
+        ),
+    ] = False,
+) -> None:
+    """Plan or apply a provider-neutral native App tab.new launch with exact identity."""
+    try:
+        payload = plan_or_launch_native(
+            executable=app_exe,
+            machine=machine,
+            space_id=space,
+            folder=folder,
+            argv_json=argv,
+            tab_name=name,
+            focus=focus,
+            expect_layout=expect_layout,
+            core_socket=core_socket,
+            apply=apply,
+            include_local=include_local,
+        )
+    except (NativeLaunchError, NativeEvidenceError) as exc:
+        typer.echo(f"HOLD: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    typer.echo(json.dumps(payload, indent=2))
+    if payload.get("hold") or payload.get("mode") == "hold":
+        raise typer.Exit(code=3)
+
+
+osc7501_app = typer.Typer(
+    help="Encode/decode official OSC 7501 sequences (no TTY writes).",
+    no_args_is_help=True,
+)
+app.add_typer(osc7501_app, name="osc7501")
+
+
+@osc7501_app.command("contract")
+def osc7501_contract_command() -> None:
+    """Print the portable OSC 7501 codec boundary as JSON."""
+    typer.echo(json.dumps(osc7501_contract(), indent=2))
+
+
+@osc7501_app.command("encode")
+def osc7501_encode_command(
+    app_name: Annotated[str, typer.Option("--app", help="Agent app label, e.g. cursor-agent.")],
+    state: Annotated[str, typer.Option(help="One of idle, working, done, blocked, error, clear.")],
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Encode one OSC 7501 sequence. Does not write to a terminal."""
+    try:
+        sequence = encode_osc7501(app=app_name, state=state)
+    except Osc7501Error as exc:
+        typer.echo(f"HOLD: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {"schema_version": 1, "app": app_name, "state": state, "sequence": sequence},
+                indent=2,
+            )
+        )
+        return
+    typer.echo(sequence, nl=False)
+
+
+@osc7501_app.command("decode")
+def osc7501_decode_command(
+    text: Annotated[str, typer.Option(help="Exact OSC 7501 sequence to decode.")],
+) -> None:
+    """Decode one OSC 7501 sequence into app/state JSON."""
+    try:
+        payload = decode_osc7501(text)
+    except Osc7501Error as exc:
+        typer.echo(f"HOLD: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    typer.echo(json.dumps({"schema_version": 1, **payload}, indent=2))
 
 
 @cockpit_app.command("status")

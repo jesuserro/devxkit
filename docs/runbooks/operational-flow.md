@@ -28,11 +28,15 @@ writer stopped. Do not require a fixed agent or protocol.
 
 When the operator explicitly opts in, require native Windows Herdr App
 visibility for every implementation. Use the approved Capacity layout by
-default, the existing repository space and a dedicated task tab. Verify
-placement with `devxkit herdr native-observe` and independently verify the
-worker's Git identity. If visibility is unavailable, report HOLD. Proceed
-with a direct CLI fallback only with explicit operator approval and record
-the gap. See [native observation](../herdr-native-observation.md).
+default, the existing repository space and a dedicated task tab. Plan the
+tab with `devxkit herdr native-launch` (dry-run default; `--apply` only when
+authorized), verify placement with `devxkit herdr native-observe`, and
+independently verify the worker's Git identity. Treat App `reported_agent` /
+`reported_state` as labels only; process presence and task verdict need their
+own evidence. If visibility is unavailable, report HOLD. Proceed with a
+direct CLI fallback only with explicit operator approval and record the gap.
+See [native observation](../herdr-native-observation.md) and the
+[host visibility handoff](native-agent-visibility-host-handoff.md).
 
 Use `devxkit agent status` and `devxkit agent tail ... --help`. RUNNING means process
 presence, not productive activity. Codex tail can follow a live session; Claude

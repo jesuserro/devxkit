@@ -6,14 +6,49 @@ Capacity layout, provisioning and private restore. Use the existing repository
 space and a dedicated task tab. Assign one authoritative writer to an isolated
 managed worktree.
 
-Before proceeding, verify Capacity through the App and use
-`devxkit herdr native-observe` (available in v1.12.0) to verify native task
-placement. Record the machine, space, tab and terminal IDs. Have the worker
-independently verify its worktree and starting Git identity before edits.
-Core's terminal cwd can refer to the launch checkout. App activity labels
-describe reported activity. Independently verify process identity and exit
-before making process claims, and use the exact Git diff and applicable
-validation gates for the task verdict.
+## Launch (opt-in): App `tab.new`, not silent fallback
+
+With the personal opt-in active, plan every implementer through the portable
+native launch contract before the worker edits:
+
+```bash
+devxkit herdr native-launch \
+  --app-exe "$APP_EXE" --machine wsl \
+  --space "$SPACE_ID" --folder "$WORKTREE" \
+  --argv '["<provider>"]' --name "<provider> #<issue>"
+```
+
+Dry-run is the default. Apply requires the explicit Core profile socket for the selected machine. Use `--apply` only after the plan is HOLD-free and
+authorized. Pass explicit App space id, absolute managed-worktree folder and
+JSON argv. Do not open Cursor IDE, do not start a second writer, and do not
+silently fall back to Desktop Commander or a bare CLI when App launch fails —
+report HOLD (or an explicitly approved fallback with the gap recorded).
+
+Supported argv providers for this contract include `codex`, `claude`,
+`cursor-agent` / `agent`, `opencode` and `pi`. Verify the installed binary
+before apply.
+
+## Observe and distinguish three layers
+
+Before proceeding, verify Capacity through the App (`"$APP_EXE" status` →
+`layout: capacity`) and use `devxkit herdr native-observe` to verify native
+task placement. Record the machine, space, tab and terminal IDs. Have the
+worker independently verify its worktree and starting Git identity before
+edits. Core's terminal cwd can refer to the launch checkout.
+
+Keep these claims separate:
+
+| Layer | Evidence |
+| --- | --- |
+| Native App labels | `reported_agent` / `reported_state` from App `ls` (OSC 7501). Null/unknown is honest. |
+| Process presence | Independent `pid:starttime` (for example `devxkit agent status`). Never inferred from a tab title. |
+| Task verdict | Exit evidence + scoped diff + native validation (+ exact-SHA CI when required). |
+
+Installed Core 0.1.23 has no `hc report`. Host OSC / provider hooks are a
+WorkstationKit concern; see
+`docs/runbooks/native-agent-visibility-host-handoff.md`. Do not use the legacy
+TUI `pane.report_agent*` path for native App visibility, and do not fabricate
+`working`.
 
 If required visibility cannot be verified, report HOLD with the missing
 evidence. Proceed via an authorized native CLI fallback only with explicit
