@@ -121,8 +121,11 @@ Three separate claims, never merged:
 When the operator explicitly opts in, require native Windows Herdr App
 visibility for every implementation. Use the approved Capacity layout by
 default and give each task its own visible tab in the existing repository
-space. Follow the preflight and fallback in `references/herdr-observation.md`.
-Assign one isolated managed worktree per worker. Record the machine, space, tab and terminal IDs. App layout and Core
+space. Plan the tab with `devxkit herdr native-launch` (dry-run, then
+`--apply` only when authorized) using App `tab.new` with explicit space,
+folder and argv. Follow the preflight and fallback in
+`references/herdr-observation.md`. Assign one isolated managed worktree per
+worker. Record the machine, space, tab and terminal IDs. App layout and Core
 terminal cwd describe the visible terminal and its launch context. Core may
 resolve the canonical main checkout while the worker uses a managed linked
 worktree. Require the worker to report its actual cwd, worktree root, Git
@@ -131,9 +134,12 @@ Verify those against the assignment before edits and check the final Git state
 at handoff.
 
 Use `devxkit herdr native-observe` for terminal evidence. Treat reported
-agent labels and `idle` or `done` as native observations. Obtain independent
-process/session evidence for any liveness or stop claim and use the exact-SHA
-gate for a task verdict.
+agent labels and `idle` or `done` as native observations only. Null or
+unknown App labels are honest when OSC 7501 was not delivered. Obtain
+independent process/session evidence for any liveness or stop claim and use
+the exact-SHA gate for a task verdict. Do not invent `working`, do not use
+the legacy TUI observer as the native App path, and leave host OSC/`hc report`
+hooks to WorkstationKit.
 
 Record the operator's chosen launch profile and verify flags with installed
 CLI help. Initial interactive launches in the #45 dogfood prompted under

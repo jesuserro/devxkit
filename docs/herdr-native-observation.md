@@ -63,6 +63,49 @@ At handoff, report native placement, process evidence and task verdict
 separately. After verified task closure, close only the task terminal you
 own. Leave it open when closure or ownership is uncertain.
 
+## Native launch contract (`tab.new`)
+
+When the personal opt-in is active, Directors plan launches with the portable
+App command surface — not the legacy TUI cockpit observer path:
+
+```bash
+# Dry-run (default): validates Capacity, space, folder Git identity, argv and
+# duplicate Core cwd writers when a Core socket is supplied; prints redacted JSON; does not mutate layout.
+devxkit herdr native-launch \
+  --app-exe "$APP_EXE" --machine wsl \
+  --space "$SPACE_ID" --folder "$WORKTREE" \
+  --argv '["claude"]' --name "claude #60"
+
+# Apply only with explicit authorization. No silent CLI/IDE fallback.
+devxkit herdr native-launch ... --core-socket "$CORE_PROFILE_SOCKET" --apply
+```
+
+`native-launch` calls App `do tab.new` with explicit `space`, `folder`, `argv`,
+`name` and `focus` (default false). It refuses Cursor IDE / editor GUI argv,
+requires an exact linked worktree in the selected space Git family and an explicit Core profile socket on apply; refuses a second tab at that folder cwd and checks the new terminal against App and Core evidence,
+and keeps `layers.process` null and `layers.task_result` unknown until
+independent evidence exists. Shared JSON redacts paths to `$HOME…` and argv
+past the provider basename unless `--include-local` is set for a private
+operator transcript.
+
+## Official status protocol vs installed hooks
+
+Core documents status as the program's **OSC 7501** reports. Encode or decode
+sequences without writing a TTY:
+
+```bash
+devxkit herdr osc7501 contract
+devxkit herdr osc7501 encode --app cursor-agent --state idle --json
+```
+
+Installed Core 0.1.23 has no `hc report`. Observed host integrations for
+Cursor (`sessionStart` → `herdr-agent-state.sh`), Codex and Pi still target the
+legacy TUI `HERDR_*` socket API and are **not** App-compatible. Claude and
+OpenCode had no Herdr status hooks in this dogfood. DXK does not install global
+hooks or fabricate `working`. Host-specific OSC/`hc report` wiring is a
+WorkstationKit handoff:
+[native-agent-visibility-host-handoff.md](runbooks/native-agent-visibility-host-handoff.md).
+
 ## Operator-owned launch profile
 
 Use the existing project space, one visible task tab and one authorized writer
