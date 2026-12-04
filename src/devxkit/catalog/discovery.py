@@ -65,6 +65,7 @@ COMMAND_EFFECTS = {
     "devxkit herdr cockpit reconcile": ("WRITES", "EXECUTES"),
     "devxkit herdr cockpit cleanup": ("WRITES", "EXECUTES"),
     "devxkit herdr cockpit link": ("WRITES", "EXECUTES"),
+    "devxkit delivery preflight": ("READ_ONLY", "NETWORK"),
     "devxkit release plan": ("READ_ONLY",),
     "devxkit release create": ("MUTATES_GIT", "NETWORK"),
     "devxkit skills install": ("WRITES",),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
@@ -18,6 +19,7 @@ from devxkit.delivery.gate import (
     build_delivery_gate_report,
     render_delivery_gate,
 )
+from devxkit.delivery.preflight import Verdict, build_delivery_preflight, render_delivery_preflight
 from devxkit.output import JSON_OUTPUT_OPTION, echo_json
 
 from .status import build_delivery_status_json, build_delivery_status_report, render_delivery_status
@@ -26,6 +28,23 @@ app = typer.Typer(
     help="Read-only exact-HEAD validation, CI and release readiness.",
     no_args_is_help=True,
 )
+
+
+@app.command("preflight")
+def preflight_command(
+    github: Annotated[
+        bool, typer.Option("--github", help="Read GitHub account, permission and branch evidence.")
+    ] = False,
+    as_json: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Check Git identity and delivery prerequisites with redacted evidence."""
+    report = build_delivery_preflight(Path.cwd(), query_github=github)
+    if as_json:
+        echo_json(asdict(report), sort_keys=True)
+    else:
+        typer.echo(render_delivery_preflight(report))
+    if report.verdict != Verdict.PASS:
+        raise typer.Exit(code=1 if report.verdict == Verdict.HOLD else 2)
 
 
 @app.command("status")

@@ -10,8 +10,10 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
-[DevXKit v1.12.1](v1.12.1.md) is the current canonical release note in the
-source tree (operator-selected native Herdr visibility).
+[DevXKit v1.13.0](v1.13.0.md) is the current canonical release note in the
+source tree (delivery preflight, #48).
+[DevXKit v1.12.1](v1.12.1.md) is the preceding canonical release note
+(operator-selected native Herdr visibility).
 [DevXKit v1.12.0](v1.12.0.md) is the preceding canonical release note
 (native Herdr observation, #45).
 [DevXKit v1.11.0](v1.11.0.md) is the preceding canonical release note

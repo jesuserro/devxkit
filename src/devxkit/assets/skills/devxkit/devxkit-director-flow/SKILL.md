@@ -70,6 +70,10 @@ stop event or a log end is not proof of stopping or of success.
 
 ## 6. Validate, CI, merge
 
+- Review `devxkit delivery preflight --github --json` for Git identity,
+  account, repository permission and branch history evidence before handoff
+  for publication. Investigate HOLD and unknown results within the operator's
+  Git and GitHub configuration authority.
 - Re-run (or verify evidence for) the repository's native validation on the
   exact HEAD; never deselect tests to create a pass.
 - Publish by ordinary PR when authorized. CI binds to the exact PR HEAD SHA and
