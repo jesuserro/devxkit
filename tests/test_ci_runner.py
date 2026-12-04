@@ -338,6 +338,7 @@ def test_catalog_lists_ci_commands_with_effects() -> None:
     entries = {c.path: c for c in build_catalog(Path.cwd()).commands}
     assert entries["devxkit ci plan"].effects == ("READ_ONLY",)
     assert entries["devxkit ci status"].effects == ("READ_ONLY",)
+    assert entries["devxkit ci observe"].effects == ("READ_ONLY",)
     assert "EXECUTES" in entries["devxkit ci run"].effects
     assert entries["devxkit ci recover"].effects == ("WRITES", "EXECUTES")
     assert "--tree-equivalent" in entries["devxkit ci recover"].help

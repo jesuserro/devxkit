@@ -15,6 +15,7 @@ import pytest
 from typer.testing import CliRunner
 
 from devxkit.ci import runner, selection
+from devxkit.ci.observe import observe
 from devxkit.ci.selection import (
     SelectiveContractError,
     load_selective_contract,
@@ -292,6 +293,12 @@ def test_selective_run_records_mode_selection_and_skipped_steps(
     assert statuses[1] == ("skipped", None, "not_selected_by_impact_rule")
     on_disk = json.loads((report.evidence_dir / "result.json").read_text())
     assert on_disk["mode"] == "selective" and on_disk["selection"]["base"] == base
+    snapshot = observe(report.workspace, evidence, 1, None, None)
+    current = snapshot["current"]
+    assert current["mode"] == "selective"
+    assert [s["state"] for s in current["steps"]] == ["pass", "skipped"]
+    assert current["executed_step_seconds"] == report.steps[0].duration_seconds
+    assert snapshot["performance"]["comparison"] == "ineligible"
 
 
 def test_selective_failure_stops_selected_steps_only(tmp_path: Path, evidence: Path) -> None:

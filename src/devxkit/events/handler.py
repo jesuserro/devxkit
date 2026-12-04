@@ -43,6 +43,7 @@ _ACTIONS: dict[tuple[str, str], str] = {
     (SOURCE_LOCAL_CI, "fail"): "local_gate_fail",
     (SOURCE_LOCAL_CI, "timeout"): "local_gate_fail",
     (SOURCE_LOCAL_CI, "drift"): "local_gate_fail",
+    (SOURCE_LOCAL_CI, "cancelled"): "local_gate_cancelled",
     (SOURCE_WORKER_RECEIPTS, "pass"): "worker_reported",
     (SOURCE_WORKER_RECEIPTS, "fail"): "worker_failed",
 }

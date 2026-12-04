@@ -28,13 +28,16 @@ import subprocess
 import sys
 import tomllib
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from time import monotonic
+from time import monotonic, monotonic_ns
 from typing import TYPE_CHECKING, Any
 
 from devxkit.agent.config import AgentConfigError, load_agent_config
+
+from . import telemetry
 
 if TYPE_CHECKING:
     from .selection import SelectionDecision
@@ -138,7 +141,7 @@ class StepResult:
     index: int
     command: str
     mode: str
-    status: str  # pass | fail | timeout | drift | not_run | skipped | reused
+    status: str  # running | pass | fail | timeout | drift | cancelled | not_run | skipped | reused
     exit_code: int | None = None
     duration_seconds: float | None = None
     reason: str | None = None
@@ -146,6 +149,7 @@ class StepResult:
     proof: dict[str, Any] | None = None
     proof_reason: str | None = None
     provenance: dict[str, Any] | None = None
+    observation: dict[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
         payload = {
@@ -158,7 +162,7 @@ class StepResult:
             "reason": self.reason,
             "log": self.log,
         }
-        for key in ("proof", "proof_reason", "provenance"):
+        for key in ("proof", "proof_reason", "provenance", "observation"):
             if (value := getattr(self, key)) is not None:
                 payload[key] = value
         return payload
@@ -168,7 +172,7 @@ class StepResult:
 class RunReport:
     run_id: str
     state: str  # running | complete
-    result: str  # pass | fail | timeout | drift | incomplete | covered
+    result: str  # pass | fail | timeout | drift | incomplete | covered | cancelled
     workspace: Workspace
     expected_head: str
     timeout_seconds: float
@@ -185,6 +189,7 @@ class RunReport:
     proof_version: int | None = None
     tree_proof: dict[str, Any] | None = None
     recovery: dict[str, Any] | None = None
+    observation: dict[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
         payload = {
@@ -219,6 +224,8 @@ class RunReport:
             "evidence_dir": str(self.evidence_dir),
             "steps": [step.as_json() for step in self.steps],
         }
+        if self.observation is not None:
+            payload["observation"] = self.observation
         if self.selection is not None:
             payload["selection"] = self.selection
         if self.proof_version is not None:
@@ -549,6 +556,7 @@ def _run_step(
     timeout: float,
     *,
     proof_logging: bool = False,
+    on_launch: Callable[[int], None],
 ) -> tuple[str, int | None, float, str | None]:
     """Return (status, exit_code, monotonic_duration, reason) for one command."""
     argv = ["/bin/sh", "-c", step.command] if step.mode == "shell" else shlex.split(step.command)
@@ -569,7 +577,9 @@ def _run_step(
             os.write(fd, f"devxkit ci: unable to start command: {error.strerror}\n".encode())
             return "fail", 127, monotonic() - started, "unable to start command"
         try:
-            code = process.wait(timeout=timeout)
+            deadline = monotonic() + timeout
+            on_launch(process.pid)
+            code = process.wait(timeout=max(0.0, deadline - monotonic()))
         except subprocess.TimeoutExpired:
             _terminate(process)
             return (
@@ -578,6 +588,12 @@ def _run_step(
                 monotonic() - started,
                 f"exceeded {timeout:g}s step timeout",
             )
+        except KeyboardInterrupt:
+            _terminate(process)
+            return "cancelled", process.returncode, monotonic() - started, None
+        except BaseException:
+            _terminate(process)
+            raise
         if proof_logging:
             try:
                 os.killpg(process.pid, 0)
@@ -669,6 +685,7 @@ def run_ci(
 
     run_id = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{ws.head[:12]}-{uuid.uuid4().hex[:6]}"
     run_dir = prepare_evidence_dir(evidence_base or default_evidence_base(), ws.root, run_id)
+    run_started = monotonic()
     report = RunReport(
         run_id=run_id,
         state="running",
@@ -677,7 +694,14 @@ def run_ci(
         expected_head=expected_head,
         timeout_seconds=timeout_seconds,
         evidence_dir=run_dir,
-        started_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        started_at=telemetry.utc_now(),
+        observation={
+            "version": 1,
+            "runner": telemetry.process_identity(os.getpid()),
+            "started_ns": monotonic_ns(),
+            "runtime_scope": telemetry.runtime_scope(ws.root),
+            "log_kind": "recovery_summary" if contract is not None else "child_output",
+        },
         scrubbed_env_count=scrubbed,
         mode="composite" if recovery_plan else (decision.mode if decision else "full"),
         proof_version=recovery.PROOF_VERSION if contract is not None else None,
@@ -700,7 +724,6 @@ def run_ci(
     result_path = run_dir / "result.json"
     atomic_write_json(result_path, report.as_json())
 
-    run_started = monotonic()
     stop_reason: str | None = None
     for position, step in enumerate(ws.steps):
         entry = report.steps[position]
@@ -723,6 +746,7 @@ def run_ci(
             original = recovery_plan.reused[position]
             entry.status, entry.exit_code = "reused", 0
             entry.proof = original["proof"]
+            entry.observation = {"reused_seconds": original.get("duration_seconds")}
             entry.provenance = {
                 "run_id": recovery_plan.source,
                 "head": recovery_plan.source_head,
@@ -767,9 +791,31 @@ def run_ci(
                 stop_reason = f"not run: drift before step {step.index}"
                 continue
         log_path = run_dir / f"step-{step.index:02d}.log"
+        step_observation: dict[str, Any] = {
+            "started_at": telemetry.utc_now(),
+            "started_ns": monotonic_ns(),
+            "child": None,
+            "phase": "launching",
+        }
+        entry.observation = step_observation
+        entry.status = "running"
+        atomic_write_json(result_path, report.as_json())
+
+        def publish_child(pid: int, observation: dict = step_observation) -> None:
+            observation["phase"] = "launched"
+            observation["child"] = telemetry.process_identity(pid)
+            atomic_write_json(result_path, report.as_json())
+
         status, code, duration, reason = _run_step(
-            step, ws.root, log_path, env, timeout_seconds, proof_logging=contract is not None
+            step,
+            ws.root,
+            log_path,
+            env,
+            timeout_seconds,
+            proof_logging=contract is not None,
+            on_launch=publish_child,
         )
+        step_observation["finished_at"] = telemetry.utc_now()
         entry.exit_code, entry.duration_seconds, entry.reason = code, round(duration, 3), reason
         entry.log = _log_summary(log_path)
         entry.status = status
@@ -813,9 +859,7 @@ def run_ci(
                 )
         if entry.status != "pass":
             report.result = (
-                "timeout"
-                if entry.status == "timeout"
-                else ("drift" if entry.status == "drift" else "fail")
+                entry.status if entry.status in {"timeout", "drift", "cancelled"} else "fail"
             )
             stop_reason = f"not run: step {step.index} did not pass"
         atomic_write_json(result_path, report.as_json())
@@ -859,7 +903,7 @@ def run_ci(
                 report.tree_proof = tree_proof
 
     report.duration_seconds = round(monotonic() - run_started, 3)
-    report.finished_at = datetime.now(UTC).isoformat(timespec="seconds")
+    report.finished_at = telemetry.utc_now()
     report.state = "complete"
     atomic_write_json(result_path, report.as_json())
     if (
@@ -893,7 +937,9 @@ def _drift(ws: Workspace) -> str | None:
 
 
 def exit_code_for(report: RunReport) -> int:
-    return {"pass": 0, "covered": 0, "timeout": EXIT_TIMEOUT}.get(report.result, EXIT_FAIL)
+    return {"pass": 0, "covered": 0, "timeout": EXIT_TIMEOUT, "cancelled": 130}.get(
+        report.result, EXIT_FAIL
+    )
 
 
 # ------------------------------------------------------------------ status

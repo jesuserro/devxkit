@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import isfinite
 from pathlib import Path
 from typing import Annotated
 
@@ -10,6 +11,7 @@ import typer
 from devxkit.output import JSON_OUTPUT_OPTION, echo_json
 
 from . import recovery, runner
+from .observe import DEFAULT_HISTORY, MAX_HISTORY, observe
 from .selection import SelectionDecision
 
 app = typer.Typer(
@@ -188,7 +190,7 @@ def run_command(
     config. With `--selective --base SHA`, only the commands chosen by the committed
     impact contract for the base..head diff execute; ambiguity runs the full gate,
     and a selective PASS is recorded as `mode: selective`, never a full-gate PASS.
-    Exit: 0 pass, 1 failure/drift, 124 timeout. Logs stay in the private
+    Exit: 0 pass, 1 failure/drift, 124 timeout, 130 cancellation. Logs stay in the private
     evidence directory; output here never includes raw logs.
     """
     try:
@@ -231,7 +233,7 @@ def recover_command(
     """Recover exact-SHA failures or use --tree-equivalent after a metadata-only amend.
 
     Exit 0 when the composite covers the full contract, 1 on failure or drift,
-    2 on refusal, and 124 on timeout. A completed composite is local coverage.
+    2 on refusal, 124 on timeout, and 130 on cancellation. A completed composite is local coverage.
     """
     try:
         report = runner.run_ci(
@@ -377,3 +379,24 @@ def render_report(data: dict) -> str:
     lines.append(f"evidence: {data.get('evidence_dir')}")
     lines.append(str(data.get("claim")))
     return "\n".join(lines) + "\n"
+
+
+@app.command("observe")
+def observe_command(
+    evidence_dir: EvidenceOption = None,
+    limit: Annotated[int, typer.Option(min=1, max=MAX_HISTORY)] = DEFAULT_HISTORY,
+    wall_budget_seconds: Annotated[float | None, typer.Option(min=0, max=1e12)] = None,
+    step_budget_seconds: Annotated[float | None, typer.Option(min=0, max=1e12)] = None,
+) -> None:
+    """Emit the read-only versioned current, history and performance JSON view."""
+    try:
+        ws = runner.inspect_workspace(Path.cwd())
+    except runner.CiRefusal as error:
+        _refuse(error.reasons, True)
+        return
+    for budget in (wall_budget_seconds, step_budget_seconds):
+        if budget is not None and not isfinite(budget):
+            raise typer.BadParameter("budgets must be finite nonnegative seconds")
+    echo_json(
+        observe(ws, evidence_dir, limit, wall_budget_seconds, step_budget_seconds), sort_keys=True
+    )
