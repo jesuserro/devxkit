@@ -501,6 +501,7 @@ def test_poll_is_idempotent_and_dedupes_on_replay(tmp_path: Path) -> None:
 def test_multi_repo_counts_and_checkpoints_do_not_overwrite(tmp_path: Path) -> None:
     root, _head = make_repo(tmp_path, ["true"])
     opts = options(
+        ledger_base=tmp_path / "ledger",
         repos=[R, P],
         sources=["github-actions"],
         fetch_factory=lambda: _routes(R, P),

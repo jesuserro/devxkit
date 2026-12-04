@@ -131,6 +131,9 @@ verdicts distinct:
 
 ## Execution (`run`): one fixed command, explicit confirmation
 
+Parallel local CI receipts are not accepted as evidence of the fixed sequential
+worker command. Distributed parallel execution is outside this contract.
+
 `run` never accepts a command. The only executable worker command is the
 existing exact-revision CI contract:
 

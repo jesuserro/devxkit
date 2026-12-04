@@ -4,7 +4,7 @@ Runs the trusted, committed ``[devxkit.agent.validation].commands`` contract of
 one clean, already-assigned worktree at an explicitly expected full HEAD SHA.
 Local results are evidence about this checkout only; they are never a hosted
 GitHub check result. This is deliberately not a workflow engine: commands come
-only from the project contract, run sequentially and stop at the first failure.
+only from the project contract and run sequentially by default.
 
 Opt-in selective runs (``--selective --base <full-sha>``) execute only the
 subset the *committed* impact contract selects for the base..head changed
@@ -17,6 +17,7 @@ full-gate PASS.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -28,7 +29,7 @@ import subprocess
 import sys
 import tomllib
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,6 +41,7 @@ from devxkit.agent.config import AgentConfigError, load_agent_config
 from . import telemetry
 
 if TYPE_CHECKING:
+    from .parallel import Graph
     from .selection import SelectionDecision
 
 CI_SCHEMA_VERSION = 1
@@ -134,6 +136,7 @@ class Workspace:
     config_sha256: str | None
     steps: tuple[PlannedStep, ...]
     blockers: tuple[str, ...]
+    graph: Graph | None = None
 
 
 @dataclass(slots=True)
@@ -248,7 +251,7 @@ def _git_env() -> dict[str, str]:
     return env
 
 
-def _git(root: Path, *args: str) -> str:
+def _git(root: Path, *args: str, timeout: float = 30) -> str:
     try:
         completed = subprocess.run(
             ["git", "--no-optional-locks", "-C", str(root), *args],
@@ -256,7 +259,7 @@ def _git(root: Path, *args: str) -> str:
             capture_output=True,
             text=True,
             env=_git_env(),
-            timeout=30,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired as error:
         raise CiRefusal([f"git {args[0]} timed out"]) from error
@@ -355,26 +358,38 @@ def inspect_workspace(start: Path, expected_head: str | None = None) -> Workspac
     name: str | None = None
     config_sha: str | None = None
     commands: tuple[str, ...] = ()
+    graph = None
     config_path = root / ".project.toml"
     if config_path.is_symlink():
         blockers.append("untrusted_config: .project.toml must not be a symlink")
     elif not config_path.is_file():
         blockers.append("missing_config: .project.toml not found at the worktree root")
     else:
+        committed_blob = None
         try:
             committed_blob = _git(root, "rev-parse", f"{head}:.project.toml").strip()
-            actual_blob = _git(root, "hash-object", "--no-filters", "--", ".project.toml").strip()
-            if committed_blob != actual_blob:
-                blockers.append("untrusted_config: .project.toml differs from committed HEAD")
         except CiRefusal:
             blockers.append("untrusted_config: .project.toml is not committed in this worktree")
         try:
             raw = config_path.read_bytes()
             config_sha = hashlib.sha256(raw).hexdigest()
-            project = tomllib.loads(raw.decode("utf-8")).get("project")
+            blob = hashlib.sha1 if len(head) == 40 else hashlib.sha256
+            if (
+                committed_blob is not None
+                and blob(f"blob {len(raw)}\0".encode() + raw).hexdigest() != committed_blob
+            ):
+                blockers.append("untrusted_config: .project.toml differs from committed HEAD")
+            document = tomllib.loads(raw.decode("utf-8"))
+            project = document.get("project")
             if isinstance(project, dict) and isinstance(project.get("name"), str):
                 name = project["name"].strip() or None
             commands = load_agent_config(root).validation_commands
+            from .parallel import load
+
+            try:
+                graph = load(document, commands)
+            except ValueError as error:
+                blockers.append(f"invalid_parallel_config: {error}")
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, AgentConfigError):
             blockers.append("invalid_config: .project.toml cannot be parsed")
         if name is None and not any(b.startswith("invalid_config") for b in blockers):
@@ -397,6 +412,7 @@ def inspect_workspace(start: Path, expected_head: str | None = None) -> Workspac
         config_sha256=config_sha,
         steps=tuple(steps),
         blockers=tuple(blockers),
+        graph=graph,
     )
 
 
@@ -404,6 +420,8 @@ def plan_json(
     ws: Workspace,
     expected_head: str | None,
     selection: dict[str, Any] | None = None,
+    *,
+    graph: Graph | None = None,
 ) -> dict[str, Any]:
     payload = {
         "schema_version": CI_SCHEMA_VERSION,
@@ -435,6 +453,9 @@ def plan_json(
     }
     if selection is not None:
         payload["selection"] = selection
+    payload["execution"] = "parallel" if graph is not None else "sequential"
+    if graph is not None:
+        payload["graph"] = graph.evidence()
     return payload
 
 
@@ -548,6 +569,21 @@ def _terminate(process: subprocess.Popen[bytes]) -> None:
             continue
 
 
+def _spawn_step(
+    step: PlannedStep, root: Path, env: dict[str, str], stdout: int
+) -> subprocess.Popen[bytes]:
+    argv = ["/bin/sh", "-c", step.command] if step.mode == "shell" else shlex.split(step.command)
+    return subprocess.Popen(
+        argv,
+        cwd=root,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=stdout,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+
 def _run_step(
     step: PlannedStep,
     root: Path,
@@ -559,20 +595,11 @@ def _run_step(
     on_launch: Callable[[int], None],
 ) -> tuple[str, int | None, float, str | None]:
     """Return (status, exit_code, monotonic_duration, reason) for one command."""
-    argv = ["/bin/sh", "-c", step.command] if step.mode == "shell" else shlex.split(step.command)
     fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     started = monotonic()
     try:
         try:
-            process = subprocess.Popen(
-                argv,
-                cwd=root,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL if proof_logging else fd,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            process = _spawn_step(step, root, env, subprocess.DEVNULL if proof_logging else fd)
         except OSError as error:
             os.write(fd, f"devxkit ci: unable to start command: {error.strerror}\n".encode())
             return "fail", 127, monotonic() - started, "unable to start command"
@@ -612,6 +639,142 @@ def _run_step(
         os.close(fd)
 
 
+@contextlib.contextmanager
+def _worktree_guard(root: Path) -> Generator[int]:
+    directory = Path("/tmp") / f"devxkit-ci-locks-{os.getuid()}"
+    _private_mkdir(directory)
+    path = directory / f"{repo_key(root)}.lock"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+            or info.st_nlink != 1
+        ):
+            raise CiRefusal(["unsafe local CI worktree lock"])
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise CiRefusal(["local CI already running in this worktree"]) from error
+        if os.read(fd, 1):
+            raise CiRefusal([f"local CI cleanup is unverified (HOLD): {path}"])
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def parallel_graph(ws: Workspace, requested: bool, *, incompatible: bool = False) -> Graph | None:
+    if not requested:
+        return None
+    if ws.blockers:
+        raise CiRefusal(list(ws.blockers))
+    if incompatible:
+        raise CiRefusal(["parallel requires a fresh full run without selection or recovery"])
+    if ws.graph is None:
+        raise CiRefusal(["parallel requires a committed validation graph"])
+    return ws.graph
+
+
+def verify_parallel_pass(ws: Workspace, payload: dict[str, Any]) -> bool:
+    """Sequential receipts keep their existing acceptance checks."""
+    observation = payload.get("observation")
+    if not isinstance(observation, dict) or (
+        observation.get("version") != 2 and observation.get("execution") != "parallel"
+    ):
+        return True
+
+    from .parallel import parse
+
+    if (
+        observation.get("version") != 2
+        or observation.get("execution") != "parallel"
+        or observation.get("cleanup") != "verified"
+    ):
+        return False
+    steps = payload.get("steps")
+    if not isinstance(steps, list) or len(steps) != len(ws.steps):
+        return False
+    try:
+        if parse(observation.get("graph"), len(steps)) != ws.graph:
+            return False
+    except ValueError:
+        return False
+    return all(
+        isinstance(entry, dict)
+        and type(entry.get("index")) is int
+        and entry["index"] == step.index
+        and entry.get("command") == step.command
+        and entry.get("mode") == step.mode
+        and entry.get("status") == "pass"
+        and type(entry.get("exit_code")) is int
+        and entry["exit_code"] == 0
+        for entry, step in zip(steps, ws.steps, strict=True)
+    )
+
+
+def _run_parallel(
+    ws: Workspace, graph: Graph, evidence_base: Path | None, timeout: float, guard: int
+) -> RunReport:
+    from . import parallel
+
+    with parallel.cancellation() as token:
+        if drift := checked_drift(ws):
+            raise CiRefusal([drift])
+        env, scrubbed = _child_env()
+        run_id = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{ws.head[:12]}-{uuid.uuid4().hex[:6]}"
+        directory = prepare_evidence_dir(evidence_base or default_evidence_base(), ws.root, run_id)
+        started = monotonic()
+        report = RunReport(
+            run_id,
+            "running",
+            "incomplete",
+            ws,
+            ws.head,
+            timeout,
+            directory,
+            telemetry.utc_now(),
+            steps=[StepResult(s.index, s.command, s.mode, "not_run") for s in ws.steps],
+            scrubbed_env_count=scrubbed,
+            observation={
+                "version": 2,
+                "runner": telemetry.process_identity(os.getpid()),
+                "started_ns": monotonic_ns(),
+                "runtime_scope": telemetry.runtime_scope(ws.root),
+                "log_kind": "child_output",
+            },
+        )
+        os.write(guard, f"{run_id}\n".encode())
+        os.fsync(guard)
+        coordinator = parallel.Coordinator(report, graph, env, started)
+        clean = coordinator.run(token)
+        with contextlib.suppress(OSError, ValueError, CiRefusal):
+            report.final_head, report.final_tree = _git(
+                ws.root, "rev-parse", "HEAD", "HEAD^{tree}", timeout=2
+            ).split()
+        final_drift = checked_drift(ws)
+        if report.result == "incomplete":
+            if final_drift or (report.final_head, report.final_tree) != (ws.head, ws.tree):
+                report.result = "drift"
+            elif token.requested:
+                report.result = "cancelled"
+            elif all(step.status == "pass" and step.exit_code == 0 for step in report.steps):
+                report.result = "pass"
+            else:
+                report.result = "fail"
+        assert report.observation is not None
+        if report.result == "pass":
+            report.observation["dag_critical_path_seconds"] = coordinator.dag_seconds()
+        report.state, report.finished_at = "complete", telemetry.utc_now()
+        report.duration_seconds = round(monotonic() - started, 6)
+        atomic_write_json(directory / "result.json", report.as_json())
+        if clean:
+            os.ftruncate(guard, 0)
+            os.fsync(guard)
+        return report
+
+
 def run_ci(
     start: Path,
     expected_head: str,
@@ -622,6 +785,7 @@ def run_ci(
     selective: bool = False,
     recover_from: str | None = None,
     tree_equivalent: bool = False,
+    parallel: bool = False,
 ) -> RunReport:
     """Run the project contract at the exact expected HEAD. Raises CiRefusal before any run.
 
@@ -630,8 +794,6 @@ def run_ci(
     any ambiguity falls back to the full gate with recorded reasons. A
     selective PASS is never a full-gate PASS: ``mode`` records the difference.
     """
-    from . import recovery
-
     if recover_from is not None and (selective or base is not None):
         raise CiRefusal(["recovery_requires_full_contract"])
     if tree_equivalent and recover_from is None:
@@ -647,6 +809,38 @@ def run_ci(
     ws = inspect_workspace(start, expected_head)
     if ws.blockers:
         raise CiRefusal(list(ws.blockers))
+
+    graph = parallel_graph(
+        ws, parallel, incompatible=selective or recover_from is not None or tree_equivalent
+    )
+    with _worktree_guard(ws.root) as guard:
+        if graph is not None:
+            return _run_parallel(ws, graph, evidence_base, timeout_seconds, guard)
+        return _run_sequential(
+            ws,
+            expected_head,
+            evidence_base,
+            timeout_seconds,
+            base,
+            selective,
+            recover_from,
+            tree_equivalent,
+            guard,
+        )
+
+
+def _run_sequential(
+    ws: Workspace,
+    expected_head: str,
+    evidence_base: Path | None,
+    timeout_seconds: float,
+    base: str | None,
+    selective: bool,
+    recover_from: str | None,
+    tree_equivalent: bool,
+    guard: int,
+) -> RunReport:
+    from . import recovery
 
     decision: SelectionDecision | None = None
     if selective:
@@ -722,6 +916,8 @@ def run_ci(
                 entry.status = "skipped"
                 entry.reason = "not_selected_by_impact_rule"
     result_path = run_dir / "result.json"
+    os.write(guard, f"{run_id}\n".encode())
+    os.fsync(guard)
     atomic_write_json(result_path, report.as_json())
 
     stop_reason: str | None = None
@@ -916,12 +1112,21 @@ def run_ci(
         atomic_write_json(
             run_dir / "recovery-seal.json", {"sha256": hashlib.sha256(receipt).hexdigest()}
         )
+    os.ftruncate(guard, 0)
+    os.fsync(guard)
     return report
 
 
-def _drift(ws: Workspace) -> str | None:
-    head = _git(ws.root, "rev-parse", "HEAD").strip()
-    tree = _git(ws.root, "rev-parse", "HEAD^{tree}").strip()
+def checked_drift(ws: Workspace) -> str | None:
+    try:
+        return _drift(ws, timeout=2)
+    except (OSError, ValueError, CiRefusal):
+        return "unable to re-verify HEAD and tree"
+
+
+def _drift(ws: Workspace, *, timeout: float = 30) -> str | None:
+    head, tree = _git(ws.root, "rev-parse", "HEAD", "HEAD^{tree}", timeout=timeout).split()
+
     if head != ws.head or tree != ws.tree:
         return "HEAD or tree moved during the run"
     config = ws.root / ".project.toml"
@@ -931,7 +1136,7 @@ def _drift(ws: Workspace) -> str | None:
         or hashlib.sha256(config.read_bytes()).hexdigest() != ws.config_sha256
     ):
         return "validation contract changed during the run"
-    if _git(ws.root, "status", "--porcelain=v1", "--untracked-files=all"):
+    if _git(ws.root, "status", "--porcelain=v1", "--untracked-files=all", timeout=timeout):
         return "worktree changed during the run"
     return None
 

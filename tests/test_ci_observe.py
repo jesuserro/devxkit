@@ -21,7 +21,13 @@ from devxkit.main import app
 from tests.test_ci_runner import cli, make_repo
 
 TOP = Path(__file__).resolve().parents[1]
-SCHEMA = json.loads((TOP / "src/devxkit/ci/schemas/observation.schema.v1.json").read_text())
+SCHEMAS = {
+    version: json.loads(
+        (TOP / f"src/devxkit/ci/schemas/observation.schema.v{version}.json").read_text()
+    )
+    for version in (1, 2)
+}
+SCHEMA = SCHEMAS[2]
 
 
 def test_running_and_interrupted_receipt(tmp_path):
@@ -246,7 +252,9 @@ def test_replaced_process_never_matches():
 
 
 def test_documented_fixture_matches_schema():
-    fixture = json.loads((TOP / "docs/examples/local-ci-observation.v1.json").read_text())
-    jsonschema.validate(
-        fixture, SCHEMA, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
-    )
+    for version, schema in SCHEMAS.items():
+        path = TOP / f"docs/examples/local-ci-observation.v{version}.json"
+        fixture = json.loads(path.read_text())
+        jsonschema.validate(
+            fixture, schema, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
+        )

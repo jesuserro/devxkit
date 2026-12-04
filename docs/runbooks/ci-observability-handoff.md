@@ -1,5 +1,7 @@
 # v1.17.0 local CI observability handoff
 
+For the parallel runner and v2 snapshot, see the [v1.18 handoff](ci-parallel-handoff.md).
+
 The integration contract is [local CI observability](../ci-observability.md).
 Use the [v1 schema](../../src/devxkit/ci/schemas/observation.schema.v1.json)
 and [snapshot fixture](../examples/local-ci-observation.v1.json). The Director

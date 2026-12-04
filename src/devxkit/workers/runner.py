@@ -281,6 +281,12 @@ def evaluate_receipt(
         # is well-formed evidence of a *subset* run and proves nothing about
         # the full gate. It is unknown, never PASS and never a failure claim.
         unknown.append("ci_selective_receipt_is_not_full_gate")
+    observation = parsed.get("observation")
+    if isinstance(observation, dict) and (
+        observation.get("execution") == "parallel" or observation.get("version") == 2
+    ):
+        # The worker transport is fixed to sequential execution.
+        unknown.append("ci_parallel_receipt_is_not_fixed_worker_execution")
     if summary["run_id"] is None:
         unknown.append("ci_run_id_missing_or_malformed")
     if summary["state"] != "complete":

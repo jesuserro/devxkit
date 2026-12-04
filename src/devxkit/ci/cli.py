@@ -56,6 +56,12 @@ SelectiveOption = Annotated[
 ]
 
 
+ParallelOption = Annotated[
+    bool,
+    typer.Option("--parallel", help="Opt in to the committed full validation graph."),
+]
+
+
 def _refuse(reasons: list[str], as_json: bool, *, composite: bool = False) -> None:
     if as_json:
         echo_json(
@@ -86,14 +92,23 @@ def plan_command(
     ] = None,
     base: BaseOption = None,
     selective: SelectiveOption = False,
+    parallel: ParallelOption = False,
     recover_from: RecoveryOption = None,
     tree_equivalent: TreeEquivalentOption = False,
     evidence_dir: EvidenceOption = None,
     as_json: JSON_OUTPUT_OPTION = False,
 ) -> None:
-    """Preview local CI execution or exact-SHA and tree-equivalent recovery (read-only)."""
+    """Preview sequential, bounded parallel, or recovery execution (read-only)."""
     try:
         ws = runner.inspect_workspace(Path.cwd(), expected_head)
+        graph = runner.parallel_graph(
+            ws,
+            parallel,
+            incompatible=selective
+            or base is not None
+            or recover_from is not None
+            or tree_equivalent,
+        )
     except runner.CiRefusal as error:
         _refuse(error.reasons, as_json)
         return
@@ -135,7 +150,7 @@ def plan_command(
             return
     selection = decision.as_json() if decision is not None else None
     if as_json:
-        echo_json(runner.plan_json(ws, expected_head, selection), sort_keys=True)
+        echo_json(runner.plan_json(ws, expected_head, selection, graph=graph), sort_keys=True)
     else:
         typer.echo(f"devxkit ci plan: {ws.project_name or 'unknown project'}")
         typer.echo(f"HEAD {ws.head}  tree {ws.tree}")
@@ -144,6 +159,16 @@ def plan_command(
             if decision is not None and decision.mode == "selective"
             else None
         )
+        if graph is not None:
+            typer.echo(
+                f"Parallel limit {graph.max_parallel}; groups {graph.groups}; "
+                f"resources {graph.resources}"
+            )
+            for node in graph.steps:
+                typer.echo(
+                    f"  {node.index}. {node.id} needs {list(node.needs)}, "
+                    f"group {node.group}, resources {list(node.resources)}"
+                )
         for step in ws.steps:
             suffix = (
                 "  [skipped by selection]"
@@ -181,13 +206,15 @@ def run_command(
     evidence_dir: EvidenceOption = None,
     base: BaseOption = None,
     selective: SelectiveOption = False,
+    parallel: ParallelOption = False,
     as_json: JSON_OUTPUT_OPTION = False,
 ) -> None:
-    """Run the committed validation contract at the exact HEAD, stopping on first failure.
+    """Run exact-revision validation sequentially or with bounded parallelism.
 
     Executes `[devxkit.agent.validation].commands` from the clean current worktree.
     Refuses (exit 2, nothing executed) on dirty tree, HEAD mismatch, or missing/invalid
-    config. With `--selective --base SHA`, only the commands chosen by the committed
+    config. With `--parallel`, run the committed full dependency graph with bounded
+    concurrency. With `--selective --base SHA`, only the commands chosen by the committed
     impact contract for the base..head diff execute; ambiguity runs the full gate,
     and a selective PASS is recorded as `mode: selective`, never a full-gate PASS.
     Exit: 0 pass, 1 failure/drift, 124 timeout, 130 cancellation. Logs stay in the private
@@ -201,12 +228,32 @@ def run_command(
             timeout_seconds=timeout_seconds,
             base=base,
             selective=selective,
+            parallel=parallel,
         )
     except runner.CiRefusal as error:
         _refuse(error.reasons, as_json)
         return
     except OSError as error:
-        _refuse([f"evidence_error: {error.strerror or type(error).__name__}"], as_json)
+        reason = f"evidence_error: {error.strerror or type(error).__name__}"
+        if parallel:
+            if as_json:
+                echo_json(
+                    {
+                        "schema_version": runner.CI_SCHEMA_VERSION,
+                        "generator": runner.CI_GENERATOR,
+                        "kind": "local_ci_run",
+                        "scope": "local",
+                        "hosted_checks": "not_evaluated",
+                        "result": "incomplete",
+                        "executed": None,
+                        "reasons": [reason],
+                    },
+                    sort_keys=True,
+                )
+            else:
+                typer.echo(f"devxkit ci: INCOMPLETE ({reason})")
+            raise typer.Exit(code=runner.EXIT_FAIL) from error
+        _refuse([reason], as_json)
         return
     if as_json:
         echo_json(report.as_json(), sort_keys=True)
@@ -332,6 +379,7 @@ def status_command(
         and payload.get("config_sha256") == ws.config_sha256
         and current
         and not ws.blockers
+        and runner.verify_parallel_pass(ws, payload)
     )
     if not ok:
         raise typer.Exit(code=1)
@@ -340,6 +388,11 @@ def status_command(
 def render_report(data: dict) -> str:
     mode = data.get("mode", "full")
     headline = f"devxkit ci run {data.get('run_id', '?')}: {str(data.get('result')).upper()}"
+    observation = data.get("observation") or {}
+    if observation.get("execution") == "parallel":
+        headline += "  (parallel full contract)"
+        if observation.get("cleanup") == "unknown":
+            headline += "  HOLD: process group cleanup unverified"
     if mode == "selective":
         headline += "  (selective; NOT a full-gate PASS)"
     if mode == "composite":

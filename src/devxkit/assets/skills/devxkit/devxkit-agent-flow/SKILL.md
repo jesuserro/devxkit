@@ -156,6 +156,14 @@ tree's diff is part of its identity: HEAD alone does not identify tested edits.
 Respect the assignment's stop point. If instructed to leave a diff, stop there;
 do not commit, push or create a PR as a side effect of this recipe.
 
+For a committed full validation graph, preview `devxkit ci plan --parallel`
+and run `devxkit ci run --parallel --expected-head SHA` when authorized.
+Check dependencies and all named resource assumptions, including resources
+shared across worktrees. Report the full run ID, mode, wall and executed-step
+seconds, and whether group cleanup was verified. A cleanup HOLD requires
+operator verification before another run. Use the sequential path for
+selection and recovery.
+
 Use `devxkit ci observe` for current and historical receipt telemetry. Its
 performance comparisons and opt-in budgets are advisory. Use `ci status`
 and the configured exact-revision gate for validation acceptance.
