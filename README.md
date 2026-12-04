@@ -156,6 +156,8 @@ bytes without changing the workstation catalog.
   `--tree-equivalent` can reuse eligible steps from a sealed successful
   full run. Both recovery modes record composite local coverage
   ([details](docs/local-ci.md), [hosted design](docs/hosted-gates.md)).
+- `devxkit ci observe` — versioned current, history and performance JSON from
+  the private local receipts ([contract](docs/ci-observability.md)).
 - `devxkit event poll|run-once|status` — bounded durable event ledger over
   existing native sources (hosted CI runs, task readiness, local CI evidence,
   worker receipts) with deterministic event IDs, private SQLite checkpoints and

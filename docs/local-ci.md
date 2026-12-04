@@ -5,6 +5,8 @@ exact commit in one clean, already-assigned worktree and records private local
 evidence. It is a convenience for fast, reproducible local gates. It is **not**
 GitHub Actions, not a workflow engine, and its result is never a hosted check.
 
+For read-only live and historical receipts, see [CI observability](ci-observability.md).
+
 ## Commands
 
 | Command | Effect |
@@ -18,7 +20,7 @@ GitHub Actions, not a workflow engine, and its result is never a hosted check.
 Exit codes for `run`: `0` pass (a selective run exits 0 only when its
 *selected subset* passed — the `mode` field, not the exit code, distinguishes
 it), `1` command failure or drift, `2` refused (nothing executed), `124`
-timeout.
+timeout, and `130` cancellation during child execution.
 
 ## Safety contract
 

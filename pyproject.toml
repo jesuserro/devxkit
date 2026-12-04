@@ -1,6 +1,6 @@
 [project]
 name = "devxkit"
-version = "1.16.0"
+version = "1.17.0"
 description = "Governed project operations CLI"
 authors = [{name = "Jesús Erro"}]
 maintainers = [{name = "Jesús Erro"}]
@@ -64,6 +64,7 @@ include = ["src"]
 [tool.hatch.build.targets.wheel.force-include]
 "src/devxkit/context/schemas/context.schema.v1.json" = "devxkit/context/schemas/context.schema.v1.json"
 "src/devxkit/agent/schemas/capabilities.schema.v1.json" = "devxkit/agent/schemas/capabilities.schema.v1.json"
+"src/devxkit/ci/schemas/observation.schema.v1.json" = "devxkit/ci/schemas/observation.schema.v1.json"
 "src/devxkit/agent/assets/templates/pr-body.md" = "devxkit/agent/assets/templates/pr-body.md"
 "src/devxkit/agent/assets/templates/builder-prompt.md" = "devxkit/agent/assets/templates/builder-prompt.md"
 "src/devxkit/agent/assets/templates/ops-prompt.md" = "devxkit/agent/assets/templates/ops-prompt.md"

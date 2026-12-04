@@ -156,6 +156,10 @@ tree's diff is part of its identity: HEAD alone does not identify tested edits.
 Respect the assignment's stop point. If instructed to leave a diff, stop there;
 do not commit, push or create a PR as a side effect of this recipe.
 
+Use `devxkit ci observe` for current and historical receipt telemetry. Its
+performance comparisons and opt-in budgets are advisory. Use `ci status`
+and the configured exact-revision gate for validation acceptance.
+
 ## Later Director gates
 
 These are checkpoints for the authorized owner, not permission to publish:

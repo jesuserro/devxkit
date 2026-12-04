@@ -105,6 +105,8 @@ Run these native commands for ordinary work. The prepared-slice interface
 - `releases/README.md` — public release and private milestone distinction.
 - `docs/devxkit-migration.md` — configuration bridges and consumer cutover guidance.
 
+See [CI observability](docs/ci-observability.md) for the read-only `devxkit ci observe` contract.
+
 ## Legacy boundaries
 
 - `devxkit dotfiles ...` and `devxkit profile ...` are compatibility integrations,

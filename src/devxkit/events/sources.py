@@ -47,7 +47,7 @@ STRING_CAP = 300
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 _WORKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _RECEIPT_RESULTS = ("pass", "fail")
-_CI_RESULTS = ("pass", "fail", "timeout", "drift")
+_CI_RESULTS = ("pass", "fail", "timeout", "drift", "cancelled")
 _GITHUB_CONCLUSIONS = (
     "success",
     "failure",

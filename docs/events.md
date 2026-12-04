@@ -124,6 +124,7 @@ writes the action with the exact source evidence into the ledger:
 | `task-inventory unknown` | `task_unknown` | no |
 | `local-ci pass` | `local_gate_pass` | yes |
 | `local-ci fail/timeout/drift` | `local_gate_fail` | no |
+| `local-ci cancelled` | `local_gate_cancelled` | no |
 | `worker-receipts pass` | `worker_reported` | no |
 | `worker-receipts fail` | `worker_failed` | no |
 

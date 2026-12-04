@@ -10,7 +10,9 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
-[DevXKit v1.16.0](v1.16.0.md) is the current canonical release note in the
+[DevXKit v1.17.0](v1.17.0.md) is the current canonical release note in the
+source tree (local CI observability and performance, #52).
+[DevXKit v1.16.0](v1.16.0.md) is the preceding canonical release note in the
 source tree (tree-equivalent local evidence, #51).
 [DevXKit v1.15.0](v1.15.0.md) is the preceding canonical release note
 (exact-step recovery, #50).

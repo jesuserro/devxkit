@@ -140,6 +140,22 @@ def test_cli_recovers_verified_prefix_and_preserves_receipt(
     status = cli.invoke(app, ["ci", "status", "--evidence-dir", str(base), "--json"])
     assert status.exit_code == 1, status.output
     assert json.loads(status.stdout)["full_gate"] is False
+    view = cli.invoke(app, ["ci", "observe", "--evidence-dir", str(base)])
+    assert view.exit_code == 0, view.output
+    snapshot = json.loads(view.stdout)
+    current = snapshot["current"]
+    assert current["mode"] == "composite" and current["result"] == "covered"
+    assert current["reused_step_seconds"] == round(
+        sum(s.duration_seconds for s in original.steps[:2]), 3
+    )
+    assert current["executed_step_seconds"] == round(
+        sum(s["duration_seconds"] for s in report["steps"][2:]), 3
+    )
+    assert current["steps"][0]["source_run_id"] == original.run_id
+    assert current["steps"][0]["executed_seconds"] is None
+    assert current["steps"][2]["log_kind"] == "recovery_summary"
+    assert snapshot["performance"]["comparison"] == "ineligible"
+
     observed = local_ci_outcome(root, base)
     assert observed.events == []
     assert observed.problems[0]["code"] == "composite_local_coverage"
