@@ -272,7 +272,9 @@ def evaluate_receipt(
     if parsed.get("kind") != "local_ci_run":
         unknown.append("ci_kind_unexpected")
     mode = parsed.get("mode", "full")
-    if mode not in _MODES:
+    if mode == "composite":
+        unknown.append("ci_composite_receipt_is_not_single_execution")
+    elif mode not in _MODES:
         unknown.append("ci_mode_unrecognized")
     elif mode == "selective":
         # The fixed worker command runs the full contract; a selective receipt

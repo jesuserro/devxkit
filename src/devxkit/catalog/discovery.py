@@ -46,6 +46,7 @@ COMMAND_EFFECTS = {
     "devxkit ci plan": ("READ_ONLY",),
     "devxkit ci status": ("READ_ONLY",),
     "devxkit ci run": ("WRITES", "EXECUTES"),
+    "devxkit ci recover": ("WRITES", "EXECUTES"),
     "devxkit event poll": ("WRITES", "NETWORK"),
     "devxkit event run-once": ("WRITES", "NETWORK"),
     "devxkit event status": ("READ_ONLY",),

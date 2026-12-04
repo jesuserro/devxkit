@@ -129,6 +129,13 @@ project commits an impact contract — is iteration economy only. Its evidence i
 marked `mode: "selective"`, fail-closed to the full gate on any ambiguity, and
 never substitutes for the full gate or hosted checks in the handoff.
 
+When a project commits an exact-step recovery contract, use `devxkit ci plan
+--recover-from RUN_ID --expected-head SHA` to preview reuse from the original
+failed full run. Use `devxkit ci recover RUN_ID --expected-head SHA` only in the
+same clean worktree and evidence directory. Report the source and composite
+run IDs and which steps were reused. Composite coverage is local evidence and
+cannot satisfy a requested single full execution or a hosted gate.
+
 For an explicitly prepared DevXKit slice, fill its `pr-body.md` and use
 `devxkit agent validate <issue>` as the canonical configured gate; do not first run
 the same full commands manually. That command may write closure artifacts when
