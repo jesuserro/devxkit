@@ -12,8 +12,8 @@ three; release only `tool-core`; do not install or touch the live workstation.
    named branch and exactly one writer. Agent for core A: the CLI whose plan
    was confirmed available; for site: a lighter one. Quota of a third agent was
    unknown, so it was not used and the gap was reported.
-3. **Observation.** One bounded Herdr observer per task, labelled by repo and
-   task. Core A's observer showed log lines only; the Director did not claim
+3. **Observation.** In this legacy TUI opt-in example, each task had one
+   bounded Herdr observer labelled by repo and task. Core A's observer showed log lines only; the Director did not claim
    the writer was alive or done.
 4. **Stop and handoff.** The core writer hit a rate-limit error. The Director
    recorded the exact message, confirmed the process had exited, preserved

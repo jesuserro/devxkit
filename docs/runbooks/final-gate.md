@@ -29,7 +29,9 @@ Current workflow for the public DevXKit release. Applies to a task authorized fo
    evidence, limitations and residual work. Stop at the agreed checkpoint.
 
 For tasks using [native Herdr observation](../herdr-native-observation.md),
-report placement, verified worker closure and task verdict separately.
+report placement, actual native Agents status, verified worker closure and
+task verdict separately. Record any explicitly approved headless fallback
+and the evidence gap.
 Close only the owned task terminal after closure is verified, subject to the
 agreed stop boundary.
 

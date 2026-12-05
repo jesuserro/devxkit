@@ -14,9 +14,12 @@ inferred:
 - authorization: repositories, agents allowed, commit/push/PR/merge/release/
   install/cleanup rights, stop boundary
 - stable release and merged `main` SHA; active issue, branch, worktree path
-- canonical Herdr server session (name or `default` and how it was selected)
-- active agent identity: worker name, provider, model, session id, and the
-  Herdr workspace/tab/pane of its observer
+- active agent identity: worker name, provider, model and session ID
+- for personal Herdr-first opt-in: App machine, space, Capacity task tab and
+  central terminal IDs, actual reported agent and state, and any approved
+  fallback with its evidence gap
+- for legacy TUI opt-in: canonical Herdr server session (name or `default`
+  and how it was selected) and observer workspace/tab/pane
 - active process identity: `pid:starttime` (plus boot id) and its cwd, or
   `null` when no process is running
 - phase and the exact next gate (what evidence closes it)
@@ -44,6 +47,11 @@ Re-read, in this order, and trust only what is re-proven:
 5. Event evidence: `devxkit event status` / `poll` for recorded CI, task and
    worker-receipt observations. A worker receipt is a self-report: it is
    evidence to verify, never a PASS and never proof the writer stopped.
+
+Under the personal Herdr-first opt-in, re-verify the visible central terminal
+and actual native Agents status before resuming implementation. Record HOLD
+if either is unverified and require explicit operator approval for a headless
+fallback.
 
 Then decide: continue, hand off, or HOLD. Never start a second writer to "see
 what happens", and never transfer a worktree while the previous write-capable

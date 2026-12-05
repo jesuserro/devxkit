@@ -41,7 +41,15 @@ validation → ordinary PR → automatic CI → merge → final gate.
 
 - The Director chooses and relieves agents according to difficulty and available
   quota. One authoritative writer per worktree; do not modify other tasks.
-- DevXKit provides optional tools, not a mandatory orchestration protocol.
+- The public default is portable direct work. For a personal Herdr-first opt-in,
+  launch every implementer in a dedicated Capacity task tab through DevXKit
+  1.19's `devxkit herdr native-launch`. Verify the visible central terminal
+  and genuine native Agents status separately before edits. Missing evidence
+  is HOLD. A headless fallback requires explicit operator approval.
+- In that personal setup, HOME DC WSL runs Linux project commands, including
+  native-launch from the registered WSL Core environment. HOME DC Windows
+  handles native host checks and recovery. These are separate connectors.
+  WorkstationKit owns provisioning and private recovery.
 - DIL is frozen historical compatibility, not the current workflow. No callback
   marker, Delivery Pack, Herdr bridge or PKC is required for ordinary work.
 - Never open Cursor IDE or start another agent/bridge implicitly. No paid

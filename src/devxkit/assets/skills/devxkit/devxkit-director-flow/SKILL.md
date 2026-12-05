@@ -118,28 +118,27 @@ Three separate claims, never merged:
 | **Log-only** | a bounded tail of an exact native session log; no liveness, no exit status |
 | **Task PASS** | exit evidence + Git state + native tests + (when applicable) exact-SHA CI |
 
-When the operator explicitly opts in, require native Windows Herdr App
-visibility for every implementation. Use the approved Capacity layout by
-default and give each task its own visible tab in the existing repository
-space. Plan the tab with `devxkit herdr native-launch` (dry-run, then
-`--apply` only when authorized) using App `tab.new` with explicit space,
-folder and argv. Follow the preflight and fallback in
-`references/herdr-observation.md`. Assign one isolated managed worktree per
-worker. Record the machine, space, tab and terminal IDs. App layout and Core
-terminal cwd describe the visible terminal and its launch context. Core may
-resolve the canonical main checkout while the worker uses a managed linked
-worktree. Require the worker to report its actual cwd, worktree root, Git
-common dir, branch, assigned base SHA, observed starting HEAD and current HEAD.
-Verify those against the assignment before edits and check the final Git state
-at handoff.
+The public default supports portable direct work. With a personal Herdr-first
+opt-in, launch every implementer through DevXKit 1.19's
+`devxkit herdr native-launch` in a dedicated Capacity task tab. Use the
+existing repository space and assign one isolated managed worktree per writer.
+Dry-run first and apply only when authorized. Use HOME DC WSL for Linux project
+commands, including DevXKit launch and observation, and the separate HOME DC
+Windows connector for native host checks and recovery. WorkstationKit owns
+provisioning. Follow `references/herdr-observation.md`.
 
-Use `devxkit herdr native-observe` for terminal evidence. Treat reported
-agent labels and `idle` or `done` as native observations only. Null or
-unknown App labels are honest when OSC 7501 was not delivered. Obtain
-independent process/session evidence for any liveness or stop claim and use
-the exact-SHA gate for a task verdict. Do not invent `working`, do not use
-the legacy TUI observer as the native App path, and leave host OSC/`hc report`
-hooks to WorkstationKit.
+Before edits, record machine, space, tab and terminal IDs and confirm the
+central terminal is visible. Separately verify actual native Agents status
+for that terminal. Use `devxkit herdr native-observe` to capture
+`reported_agent` and `reported_state`. Missing or unknown status is HOLD,
+even when placement is verified. Record the reported state without
+synthesizing it. Obtain independent process/session evidence for liveness
+or stop claims and use the exact-SHA gate for the task verdict.
+
+Require the worker to report its actual cwd, worktree root, Git common dir,
+branch, assigned base SHA, observed starting HEAD and current HEAD. Core may
+report the launch checkout. Verify the worker's Git identity against the
+assignment before edits and check the final Git state at handoff.
 
 Record the operator's chosen launch profile and verify flags with installed
 CLI help. Initial interactive launches in the #45 dogfood prompted under
@@ -154,8 +153,8 @@ Both choices retain one writer per worktree, repository governance and
 exact-SHA gates; full access is not the public default. Privilege escalation, implicit
 paid fallback and Cursor IDE are outside the profile. Report denied operations
 that block delivery as HOLD. WorkstationKit owns personal client config.
-If required visibility is unavailable, report HOLD. A fallback needs
-explicit operator approval and must be recorded. After verified task closure,
+If required placement or native status is unverified, report HOLD. A headless
+fallback requires explicit operator approval and a record of the gap and fallback. After verified task closure,
 clean up only the owned task terminal.
 
 ## 10. Privacy
