@@ -34,19 +34,26 @@ process exists; it does not mean the worker is busy, idle, or safe to interrupt.
 
 ## Read-only preflight
 
-When assigned a visible native Herdr App tab, use the existing project space
-and the Director's isolated managed worktree. Record machine, space, tab and
-terminal IDs if available. The App space folder and Core terminal cwd can
-reflect the launch checkout. Verify your actual shell cwd and Git identity,
-compare your starting HEAD to the assigned base or continuation SHA before
-editing, and report the current HEAD at handoff. Report native status labels
-as observations. Process identity requires independent process/session
-evidence, and task closure requires the repository's exact-SHA gate.
+The public default supports portable direct work. With a personal Herdr-first
+opt-in, accept the Director's assignment through DevXKit 1.19's
+`devxkit herdr native-launch` in the existing repository space and dedicated
+Capacity task tab. Before edits, confirm visible central terminal placement
+and genuine native Agents status separately with the Director. Record the
+machine, space, tab and terminal IDs and the App-reported agent and state.
+If placement or status is missing or unknown, report HOLD. A headless fallback
+requires explicit operator approval and a record of the gap and fallback.
+
+Use HOME DC WSL for Linux project commands. HOME DC Windows is a separate
+connector for native host checks and recovery. WorkstationKit owns provisioning.
+The App space folder and Core terminal cwd can reflect the launch checkout.
+Verify your actual shell cwd and Git identity, compare your starting HEAD to
+the assigned base or continuation SHA before editing, and report the current
+HEAD at handoff. Process identity requires independent process/session evidence.
+Task closure requires the repository's exact-SHA gate.
 
 Use the operator-selected launch profile. Under an autonomous profile,
 keep the existing sandbox and governance, and report a permission blocker
-as HOLD without privilege escalation. If App observation is unavailable,
-continue through the authorized native agent CLI in the same assigned worktree.
+as HOLD without privilege escalation.
 
 In the assigned worktree, record:
 

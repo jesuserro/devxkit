@@ -1,9 +1,18 @@
 # Host handoff: native agent visibility (DXK #60)
 
-DevXKit owns the portable native App **launch** contract and the official
-OSC 7501 **codec**. WorkstationKit owns host-specific provider hooks, personal
-Capacity layout and any install into `~/.cursor`, `~/.claude`, `~/.codex`,
-`~/.config/opencode` or `~/.pi`.
+DevXKit owns the portable native App launch contract and the OSC 7501 codec.
+WorkstationKit (WSK) owns connector provisioning, host-specific provider
+integrations, the personal Capacity layout and private recovery. In the
+personal setup, use HOME DC WSL for Linux project commands, including
+DevXKit launch and observation from the registered WSL Core environment.
+Use the separate HOME DC Windows connector for native host checks and recovery.
+Keep connector configuration and credentials in the operator's private setup.
+
+Under the personal Herdr-first opt-in, confirm the visible central terminal
+in the Capacity task tab and separately verify actual native Agents status.
+Match the App-reported agent and state to the same terminal. Null or unknown
+status is HOLD even when placement is verified. Record the gap for WSK
+recovery. A headless fallback requires explicit operator approval.
 
 ## Why DXK does not ship a status bridge that invents states
 
@@ -55,7 +64,7 @@ devxkit herdr native-launch \
   --argv '["claude"]' --name "claude #N"
 
 # Apply only after Director/operator authorization
-devxkit herdr native-launch ... --apply
+devxkit herdr native-launch ... --core-socket "$CORE_PROFILE_SOCKET" --apply
 
 # Observe placement; process and task_result stay null/unknown here
 devxkit herdr native-observe --app-exe "$APP_EXE" --machine wsl \

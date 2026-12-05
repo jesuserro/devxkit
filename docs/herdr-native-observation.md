@@ -43,25 +43,31 @@ layout names. Use it locally and redact before sharing.
 
 ## Explicit personal policy
 
-The operator’s explicit opt-in takes precedence over ordinary launch
-choices. With this policy active, every implementation runs in a visible task
-terminal in the native Windows Herdr App. Use the approved Capacity layout
-as the default cockpit, reuse the repository's existing space, and give
-each task its own tab and one writer in an isolated managed worktree.
-Confirm `layout: capacity` with `"$APP_EXE" status`. Before edits, record
-the machine, space, tab and terminal IDs with the worker's independently
-verified Git identity.
+With a personal Herdr-first opt-in, launch every implementer through
+DevXKit 1.19's `devxkit herdr native-launch`. Use the approved Capacity layout,
+reuse the repository's existing space, and give each task a dedicated tab
+with a visible central terminal and one writer in an isolated managed worktree.
+Use HOME DC WSL for Linux project commands, including launch and observation
+from the registered WSL Core environment. Use the separate HOME DC Windows
+connector for native host checks and recovery. WorkstationKit owns connector
+and host provisioning, the personal layout and private recovery.
 
-If the App, Capacity layout, or task placement cannot be verified, report
-HOLD before implementation proceeds. A direct authorized native CLI fallback
-requires explicit operator approval and a record of the missing visibility
-and fallback used. DevXKit's public defaults remain available outside this
-opt-in. WorkstationKit owns personal layout, provisioning and private
-restore. Use its runbook for recovery.
+Before edits, confirm `layout: capacity` with `"$APP_EXE" status` and verify
+the central terminal in the task tab. Record the machine, space, tab and
+terminal IDs with the worker's independently verified Git identity. Separately
+confirm the native Agents panel shows the assigned implementer and its actual
+reported state. Use `native-observe` to record `reported_agent` and
+`reported_state` for the same terminal. Null or unknown is unverified. Record
+provider-reported status without fabricating a state.
 
-At handoff, report native placement, process evidence and task verdict
-separately. After verified task closure, close only the task terminal you
-own. Leave it open when closure or ownership is uncertain.
+If placement or native Agents status cannot be verified, report HOLD before
+implementation. A headless fallback requires explicit operator approval and
+a record of the missing evidence and fallback used. DevXKit's portable public
+defaults apply outside this opt-in.
+
+At handoff, report native placement, reported status, process evidence and
+task verdict separately. After verified task closure, close only the task
+terminal you own. Leave it open when closure or ownership is uncertain.
 
 ## Native launch contract (`tab.new`)
 

@@ -10,8 +10,13 @@
 ## Dispatch
 - [ ] Worktree is new/clean (or its starting diff recorded) and owned by one writer
 - [ ] Prompt names scope, forbidden actions, validation commands, evidence to return
-- [ ] Canonical Herdr session resolved and recorded at preflight
-- [ ] One observer per task, bound right after launch (exact session id + cwd), returned workspace/tab verified; failure reported
+- [ ] Personal Herdr-first opt-in: each implementer launched through DevXKit 1.19
+  `devxkit herdr native-launch` in a dedicated Capacity task tab
+- [ ] Personal Herdr-first opt-in: visible central terminal placement and actual
+  native Agents status both verified before edits. Missing evidence is HOLD.
+  Any headless fallback has explicit operator approval and a recorded gap.
+- [ ] Legacy TUI opt-in: canonical Herdr session recorded and one observer bound
+  to the exact session ID and cwd. Verify the returned workspace and tab.
 
 ## Handoff (relevo)
 - [ ] Previous writer verified stopped (process identity proven gone; unreadable = HOLD)

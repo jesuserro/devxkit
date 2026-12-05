@@ -26,15 +26,27 @@ writer stopped. Do not require a fixed agent or protocol.
 
 ## Observe
 
-When the operator explicitly opts in, require native Windows Herdr App
-visibility for every implementation. Use the approved Capacity layout by
-default, the existing repository space and a dedicated task tab. Plan the
-tab with `devxkit herdr native-launch` (dry-run default; `--apply` only when
-authorized), verify placement with `devxkit herdr native-observe`, and
-independently verify the worker's Git identity. Treat App `reported_agent` /
-`reported_state` as labels only; process presence and task verdict need their
-own evidence. If visibility is unavailable, report HOLD. Proceed with a
-direct CLI fallback only with explicit operator approval and record the gap.
+The public workflow supports portable direct work. With a personal Herdr-first
+opt-in, launch every implementer, including replacement workers, through DevXKit
+1.19's `devxkit herdr native-launch` in the approved native Windows Herdr App
+Capacity layout. Reuse the repository space and give the task a dedicated tab
+with a visible central terminal. Dry-run first and use `--apply` only when
+authorized.
+
+Use HOME DC WSL for Linux project commands, including DevXKit launch and
+observation from the registered WSL Core environment. Use the separate
+HOME DC Windows connector for native host checks and recovery. WorkstationKit
+owns connector and host provisioning, the personal layout and private recovery.
+
+Before edits, record the machine, space, tab and terminal IDs with
+`devxkit herdr native-observe` and confirm central terminal placement in the App.
+Separately verify that the native Agents panel shows the assigned implementer
+and its actual reported state. Record `reported_agent` and `reported_state`
+for the same terminal. Null or unknown is unverified. Use genuine provider
+status, never a synthesized state. The worker independently verifies Git
+identity. Process presence and task verdict require their own evidence.
+Missing placement or status is HOLD. A headless fallback requires explicit
+operator approval and a record of the gap and fallback.
 See [native observation](../herdr-native-observation.md) and the
 [host visibility handoff](native-agent-visibility-host-handoff.md).
 

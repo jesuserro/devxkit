@@ -8,8 +8,11 @@ managed worktree.
 
 ## Launch (opt-in): App `tab.new`, not silent fallback
 
-With the personal opt-in active, plan every implementer through the portable
-native launch contract before the worker edits:
+With the personal opt-in active, launch every implementer through the
+DevXKit 1.19 native launch contract before the worker edits. Use HOME DC WSL
+for Linux project commands, including launch and observation from the registered
+WSL Core environment. Use the separate HOME DC Windows connector for native
+host checks and recovery. WorkstationKit owns provisioning.
 
 ```bash
 devxkit herdr native-launch \
@@ -18,7 +21,8 @@ devxkit herdr native-launch \
   --argv '["<provider>"]' --name "<provider> #<issue>"
 ```
 
-Dry-run is the default. Apply requires the explicit Core profile socket for the selected machine. Use `--apply` only after the plan is HOLD-free and
+Dry-run is the default. Apply requires the explicit Core profile socket for
+the selected machine. Use `--apply` only after the plan is HOLD-free and
 authorized. Pass explicit App space id, absolute managed-worktree folder and
 JSON argv. Do not open Cursor IDE, do not start a second writer, and do not
 silently fall back to Desktop Commander or a bare CLI when App launch fails —
@@ -28,19 +32,21 @@ Supported argv providers for this contract include `codex`, `claude`,
 `cursor-agent` / `agent`, `opencode` and `pi`. Verify the installed binary
 before apply.
 
-## Observe and distinguish three layers
+## Verify placement and native Agents status
 
 Before proceeding, verify Capacity through the App (`"$APP_EXE" status` →
 `layout: capacity`) and use `devxkit herdr native-observe` to verify native
-task placement. Record the machine, space, tab and terminal IDs. Have the
-worker independently verify its worktree and starting Git identity before
-edits. Core's terminal cwd can refer to the launch checkout.
+task placement. Confirm the assigned tab displays the central terminal.
+Record the machine, space, tab and terminal IDs. Separately verify the
+native Agents panel shows the assigned implementer and its actual reported
+state for that terminal. Have the worker independently verify its worktree
+and starting Git identity before edits. Core's terminal cwd can refer to the launch checkout.
 
 Keep these claims separate:
 
 | Layer | Evidence |
 | --- | --- |
-| Native App labels | `reported_agent` / `reported_state` from App `ls` (OSC 7501). Null/unknown is honest. |
+| Native App labels | `reported_agent` / `reported_state` from App `ls` (OSC 7501). Null or unknown is unverified and requires HOLD under the opt-in. |
 | Process presence | Independent `pid:starttime` (for example `devxkit agent status`). Never inferred from a tab title. |
 | Task verdict | Exit evidence + scoped diff + native validation (+ exact-SHA CI when required). |
 
@@ -50,8 +56,8 @@ WorkstationKit concern; see
 TUI `pane.report_agent*` path for native App visibility, and do not fabricate
 `working`.
 
-If required visibility cannot be verified, report HOLD with the missing
-evidence. Proceed via an authorized native CLI fallback only with explicit
+If placement or native Agents status cannot be verified, report HOLD with the
+missing evidence. Proceed via a headless fallback only with explicit
 operator approval and record the visibility gap and fallback. The public
 workflow keeps its ordinary launch defaults.
 
