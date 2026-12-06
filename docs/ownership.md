@@ -32,9 +32,32 @@ not required for ordinary work. The user owns any retained `~/.codex/dil.config.
 DevXKit does not materialize it. The [current operating workflow](runbooks/operational-flow.md)
 uses the authorized native agent CLI and project contracts.
 
-Herdr owns its generated `herdr-agent-state` files and integration hooks. DevXKit
-owns only the plugin source under `integrations/herdr/jesuserro-cockpit/` and
-its read-only readiness checks. Do not copy Herdr-generated state into DevXKit.
+## Herdr Engineering Cockpit
+
+WorkstationKit owns the personal App profile, including layouts, Health, mod
+selection and configuration, Windows paths, installation and recovery. Herdr
+App, Core and upstream mods supply native features. DevXKit owns the portable
+[native launch and observation commands](herdr-native-observation.md),
+[CI observation](ci-observability.md), [delivery evidence](hosted-gates.md)
+and packaged operational skills. The existing plugin source under
+`integrations/herdr/jesuserro-cockpit/` and its read-only readiness checks
+belong to the legacy TUI integration. Herdr owns its generated
+`herdr-agent-state` files and integration hooks. Keep generated Herdr state
+on the host.
+
+Capacity is the task launch layout for the personal opt-in. The other views
+are optional. Verify the dedicated task tab, the worker's exact Git identity
+and genuine native agent status before edits. Record missing placement or
+status as HOLD and obtain explicit operator approval for a headless fallback.
+
+Views can display existing CI receipts and delivery evidence through the
+read-only commands. Reuse those results when switching views or refreshing
+the display. Run the full local gate once for the exact revision under
+validation and let the ordinary PR trigger hosted CI. Verify required hosted
+checks at the PR head and the sentinel at the merged SHA as described in the
+[final gate](runbooks/final-gate.md).
+
+## Project-local state
 
 Project-local state belongs to the consumer repository: `.project.toml`,
 `.agents/skills/`, `.agent-runs/`, `.serena/`, `.gitnexus/`, and generated
