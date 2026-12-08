@@ -180,3 +180,8 @@ Declared fallback contexts are inferred and cannot satisfy the hosted gate.
 `devxkit delivery status --ci --json` gives the main policy and exact-main
 canary when GitHub main matches checkout HEAD. Keep raw CLI diagnostics and
 credentials out of the handoff.
+
+For a paused ordinary PR, use the [delivery resume runbook](https://github.com/jesuserro/devxkit/blob/main/docs/runbooks/delivery-resume.md).
+Record the exact head and base for independent review. Resume with a fresh
+read-only gate, and use native GitHub merge with the reviewed head match only
+after merge authorization.

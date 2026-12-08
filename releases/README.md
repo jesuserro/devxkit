@@ -10,7 +10,9 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
-[DevXKit v1.18.0](v1.18.0.md) is the current canonical release note in the
+[DevXKit v1.20.0](v1.20.0.md) covers the opt-in local CI host slot and PR continuation (#67).
+
+[DevXKit v1.18.0](v1.18.0.md) is a canonical release note in the
 source tree (bounded local CI parallel execution, #53).
 [DevXKit v1.17.0](v1.17.0.md) is the preceding canonical release note in the
 source tree (local CI observability and performance, #52).

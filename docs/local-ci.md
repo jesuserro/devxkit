@@ -449,3 +449,33 @@ for execution, wait and performance fields.
 
 See the [v1.18 consumer handoff](runbooks/ci-parallel-handoff.md) for the
 comparison procedure and JEC/WSK adoption details.
+
+### Same-user host slot
+
+Add `--machine-slot` to each participating `devxkit ci run` or
+`devxkit ci recover` invocation. This applies to sequential, selective,
+recovery, and parallel runs. An admitted parallel run still uses its own
+committed graph and concurrency limits.
+
+The slot is shared across repositories, worktrees, and evidence bases for
+one Unix UID that shares the same local `/tmp` lock inode and process
+namespace. On WSL, coordinate within the same execution environment.
+Other users, distributions or hosts, isolated namespaces, older versions,
+and commands without the flag can still run concurrently. Coordinate those
+separately before starting heavy work.
+
+- **Busy** means a runner holds the slot. Retry after it exits. Read the
+  registered worktrees' receipts with `devxkit ci observe`; pass
+  `--evidence-dir` where a run used a custom base.
+- **Cleanup HOLD** means a runner left a nonempty `machine.lock` marker in
+  the private lock directory. It contains the absolute private run directory.
+  Inspect its `result.json` if present and the corresponding worktree lock.
+  A crashed runner may leave incomplete evidence. Sequential opt-in receipts
+  expose `observation.cleanup` when the runner can verify or report the
+  process group outcome.
+- Use foreground commands that keep descendants in the original process
+  group. Check external services separately. Before clearing either marker,
+  independently establish that the affected runner and owned command groups
+  are gone, external resources are safe, and the worktree is clean. With
+  admissions paused, acquire exclusive locks on the affected files and
+  truncate them in place. If any evidence is uncertain, leave HOLD in place.

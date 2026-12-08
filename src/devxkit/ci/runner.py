@@ -584,6 +584,9 @@ def _spawn_step(
     )
 
 
+_CLEANUP_UNKNOWN = "process group cleanup is unverified (HOLD)"
+
+
 def _run_step(
     step: PlannedStep,
     root: Path,
@@ -592,6 +595,7 @@ def _run_step(
     timeout: float,
     *,
     proof_logging: bool = False,
+    verify_cleanup: bool = False,
     on_launch: Callable[[int], None],
 ) -> tuple[str, int | None, float, str | None]:
     """Return (status, exit_code, monotonic_duration, reason) for one command."""
@@ -603,31 +607,32 @@ def _run_step(
         except OSError as error:
             os.write(fd, f"devxkit ci: unable to start command: {error.strerror}\n".encode())
             return "fail", 127, monotonic() - started, "unable to start command"
+        interrupted = None
         try:
             deadline = monotonic() + timeout
             on_launch(process.pid)
             code = process.wait(timeout=max(0.0, deadline - monotonic()))
         except subprocess.TimeoutExpired:
             _terminate(process)
-            return (
-                "timeout",
-                process.returncode,
-                monotonic() - started,
-                f"exceeded {timeout:g}s step timeout",
-            )
+            interrupted = ("timeout", f"exceeded {timeout:g}s step timeout")
         except KeyboardInterrupt:
             _terminate(process)
-            return "cancelled", process.returncode, monotonic() - started, None
+            interrupted = ("cancelled", None)
         except BaseException:
             _terminate(process)
             raise
+        if verify_cleanup or (proof_logging and interrupted is None):
+            from .parallel import _group_exists
+
+            if process.returncode is None or _group_exists(process.pid):
+                reason = (
+                    _CLEANUP_UNKNOWN if verify_cleanup else "process group still active after step"
+                )
+                return "fail", process.returncode, monotonic() - started, reason
+        if interrupted is not None:
+            status, reason = interrupted
+            return status, process.returncode, monotonic() - started, reason
         if proof_logging:
-            try:
-                os.killpg(process.pid, 0)
-            except ProcessLookupError:
-                pass
-            else:
-                return "fail", code, monotonic() - started, "process group still active after step"
             os.write(
                 fd,
                 (
@@ -639,11 +644,15 @@ def _run_step(
         os.close(fd)
 
 
+def _guard_directory() -> Path:
+    return Path("/tmp") / f"devxkit-ci-locks-{os.getuid()}"
+
+
 @contextlib.contextmanager
-def _worktree_guard(root: Path) -> Generator[int]:
-    directory = Path("/tmp") / f"devxkit-ci-locks-{os.getuid()}"
+def _ci_guard(name: str, scope: str) -> Generator[int]:
+    directory = _guard_directory()
     _private_mkdir(directory)
-    path = directory / f"{repo_key(root)}.lock"
+    path = directory / name
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         info = os.fstat(fd)
@@ -653,16 +662,30 @@ def _worktree_guard(root: Path) -> Generator[int]:
             or info.st_mode & 0o077
             or info.st_nlink != 1
         ):
-            raise CiRefusal(["unsafe local CI worktree lock"])
+            raise CiRefusal([f"unsafe local CI lock for {scope}: {path}"])
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise CiRefusal(["local CI already running in this worktree"]) from error
+            raise CiRefusal(
+                [f"local CI already running in {scope}; retry after it exits: {path}"]
+            ) from error
         if os.read(fd, 1):
             raise CiRefusal([f"local CI cleanup is unverified (HOLD): {path}"])
         yield fd
     finally:
         os.close(fd)
+
+
+def _mark_guards(guards: tuple[int, ...], run_id: str, evidence: Path) -> None:
+    for fd, marker in zip(guards, (run_id, str(evidence)), strict=False):
+        os.write(fd, f"{marker}\n".encode())
+        os.fsync(fd)
+
+
+def _clear_guards(guards: tuple[int, ...]) -> None:
+    for fd in guards:
+        os.ftruncate(fd, 0)
+        os.fsync(fd)
 
 
 def parallel_graph(ws: Workspace, requested: bool, *, incompatible: bool = False) -> Graph | None:
@@ -715,7 +738,7 @@ def verify_parallel_pass(ws: Workspace, payload: dict[str, Any]) -> bool:
 
 
 def _run_parallel(
-    ws: Workspace, graph: Graph, evidence_base: Path | None, timeout: float, guard: int
+    ws: Workspace, graph: Graph, evidence_base: Path | None, timeout: float, guards: tuple[int, ...]
 ) -> RunReport:
     from . import parallel
 
@@ -745,8 +768,7 @@ def _run_parallel(
                 "log_kind": "child_output",
             },
         )
-        os.write(guard, f"{run_id}\n".encode())
-        os.fsync(guard)
+        _mark_guards(guards, run_id, directory)
         coordinator = parallel.Coordinator(report, graph, env, started)
         clean = coordinator.run(token)
         with contextlib.suppress(OSError, ValueError, CiRefusal):
@@ -770,8 +792,7 @@ def _run_parallel(
         report.duration_seconds = round(monotonic() - started, 6)
         atomic_write_json(directory / "result.json", report.as_json())
         if clean:
-            os.ftruncate(guard, 0)
-            os.fsync(guard)
+            _clear_guards(guards)
         return report
 
 
@@ -786,6 +807,7 @@ def run_ci(
     recover_from: str | None = None,
     tree_equivalent: bool = False,
     parallel: bool = False,
+    machine_slot: bool = False,
 ) -> RunReport:
     """Run the project contract at the exact expected HEAD. Raises CiRefusal before any run.
 
@@ -813,9 +835,14 @@ def run_ci(
     graph = parallel_graph(
         ws, parallel, incompatible=selective or recover_from is not None or tree_equivalent
     )
-    with _worktree_guard(ws.root) as guard:
+    with contextlib.ExitStack() as stack:
+        worktree = stack.enter_context(_ci_guard(f"{repo_key(ws.root)}.lock", "this worktree"))
+        guards = (worktree,)
+        if machine_slot:
+            machine = stack.enter_context(_ci_guard("machine.lock", "the same-user host slot"))
+            guards += (machine,)
         if graph is not None:
-            return _run_parallel(ws, graph, evidence_base, timeout_seconds, guard)
+            return _run_parallel(ws, graph, evidence_base, timeout_seconds, guards)
         return _run_sequential(
             ws,
             expected_head,
@@ -825,7 +852,7 @@ def run_ci(
             selective,
             recover_from,
             tree_equivalent,
-            guard,
+            guards,
         )
 
 
@@ -838,7 +865,7 @@ def _run_sequential(
     selective: bool,
     recover_from: str | None,
     tree_equivalent: bool,
-    guard: int,
+    guards: tuple[int, ...],
 ) -> RunReport:
     from . import recovery
 
@@ -916,11 +943,12 @@ def _run_sequential(
                 entry.status = "skipped"
                 entry.reason = "not_selected_by_impact_rule"
     result_path = run_dir / "result.json"
-    os.write(guard, f"{run_id}\n".encode())
-    os.fsync(guard)
+    _mark_guards(guards, run_id, run_dir)
     atomic_write_json(result_path, report.as_json())
 
     stop_reason: str | None = None
+    verify_cleanup = len(guards) > 1
+    clean = True
     for position, step in enumerate(ws.steps):
         entry = report.steps[position]
         if entry.status == "skipped":
@@ -1009,8 +1037,10 @@ def _run_sequential(
             env,
             timeout_seconds,
             proof_logging=contract is not None,
+            verify_cleanup=verify_cleanup,
             on_launch=publish_child,
         )
+        clean = clean and reason != _CLEANUP_UNKNOWN
         step_observation["finished_at"] = telemetry.utc_now()
         entry.exit_code, entry.duration_seconds, entry.reason = code, round(duration, 3), reason
         entry.log = _log_summary(log_path)
@@ -1101,10 +1131,14 @@ def _run_sequential(
     report.duration_seconds = round(monotonic() - run_started, 3)
     report.finished_at = telemetry.utc_now()
     report.state = "complete"
+    if verify_cleanup:
+        assert report.observation is not None
+        report.observation["cleanup"] = "verified" if clean else "unknown"
     atomic_write_json(result_path, report.as_json())
     if (
         contract is not None
         and recovery_plan is None
+        and clean
         and (report.result == "fail" or report.tree_proof is not None)
         and result_path.stat().st_size <= recovery.MAX_RECEIPT
     ):
@@ -1112,8 +1146,8 @@ def _run_sequential(
         atomic_write_json(
             run_dir / "recovery-seal.json", {"sha256": hashlib.sha256(receipt).hexdigest()}
         )
-    os.ftruncate(guard, 0)
-    os.fsync(guard)
+    if clean:
+        _clear_guards(guards)
     return report
 
 

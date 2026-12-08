@@ -33,6 +33,10 @@ BaseOption = Annotated[
         help="Explicit full SHA of the selective diff base (requires --selective).",
     ),
 ]
+MachineSlotOption = Annotated[
+    bool,
+    typer.Option("--machine-slot", help="Opt in to the shared same-user local CI host slot."),
+]
 RecoveryOption = Annotated[
     str | None,
     typer.Option("--recover-from", help="Preview recovery from an original full run ID."),
@@ -207,6 +211,7 @@ def run_command(
     base: BaseOption = None,
     selective: SelectiveOption = False,
     parallel: ParallelOption = False,
+    machine_slot: MachineSlotOption = False,
     as_json: JSON_OUTPUT_OPTION = False,
 ) -> None:
     """Run exact-revision validation sequentially or with bounded parallelism.
@@ -229,6 +234,7 @@ def run_command(
             base=base,
             selective=selective,
             parallel=parallel,
+            machine_slot=machine_slot,
         )
     except runner.CiRefusal as error:
         _refuse(error.reasons, as_json)
@@ -276,6 +282,7 @@ def recover_command(
     evidence_dir: EvidenceOption = None,
     as_json: JSON_OUTPUT_OPTION = False,
     tree_equivalent: TreeEquivalentOption = False,
+    machine_slot: MachineSlotOption = False,
 ) -> None:
     """Recover exact-SHA failures or use --tree-equivalent after a metadata-only amend.
 
@@ -290,6 +297,7 @@ def recover_command(
             timeout_seconds=timeout_seconds,
             recover_from=source_run_id,
             tree_equivalent=tree_equivalent,
+            machine_slot=machine_slot,
         )
     except runner.CiRefusal as error:
         _refuse(error.reasons, as_json, composite=True)
@@ -391,8 +399,8 @@ def render_report(data: dict) -> str:
     observation = data.get("observation") or {}
     if observation.get("execution") == "parallel":
         headline += "  (parallel full contract)"
-        if observation.get("cleanup") == "unknown":
-            headline += "  HOLD: process group cleanup unverified"
+    if observation.get("cleanup") == "unknown":
+        headline += "  HOLD: process group cleanup unverified"
     if mode == "selective":
         headline += "  (selective; NOT a full-gate PASS)"
     if mode == "composite":
