@@ -234,9 +234,7 @@ def _project(path: Path, ws: runner.Workspace) -> tuple[dict, tuple | None]:
         "execution": "parallel" if graph else "sequential",
         "cleanup": (
             observation["cleanup"]
-            if graph
-            and state == "complete"
-            and observation.get("cleanup") in ("verified", "unknown")
+            if state == "complete" and observation.get("cleanup") in ("verified", "unknown")
             else None
         ),
         "limits": (

@@ -481,3 +481,16 @@ def test_receipt_io_failure_drains_child_and_holds_worktree(tmp_path, monkeypatc
     assert group is not None and not parallel._group_exists(group)
     with pytest.raises(runner.CiRefusal, match="HOLD"):
         runner.run_ci(root, head, evidence_base=base)
+
+
+def test_machine_slot_preserves_parallel_graph(tmp_path, monkeypatch):
+    locks = tmp_path / "locks"
+    monkeypatch.setattr(runner, "_guard_directory", lambda: locks)
+    root, head = _repo(tmp_path, ["true", "true"], [_node(1, "one"), _node(2, "two")])
+    report = runner.run_ci(
+        root, head, evidence_base=tmp_path / "evidence", parallel=True, machine_slot=True
+    )
+    assert report.result == "pass"
+    assert report.observation["cleanup"] == "verified"
+    assert [step.status for step in report.steps] == ["pass", "pass"]
+    assert (locks / "machine.lock").read_bytes() == b""
