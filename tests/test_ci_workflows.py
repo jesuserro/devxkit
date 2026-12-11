@@ -32,7 +32,7 @@ def _assert_action_refs(text: str, expected: int) -> None:
         assert len(refs) == expected
         assert len(set(refs)) == 1
         assert re.fullmatch(r"v\d+(?:\.\d+){0,2}|[0-9a-f]{40}", refs[0])
-    assert text.count('version: "0.13.9"') == expected
+    assert text.count('version: "0.13.14"') == expected
 
 
 def test_pr_validation_and_main_sentinel_are_standalone_and_least_privilege() -> None:

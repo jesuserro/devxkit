@@ -26,9 +26,9 @@ build-backend = "hatchling.build"
 [dependency-groups]
 dev = [
     "jsonschema>=4.23,<5",
-    "pytest==9.1.1",
-    "ruff==0.17.6",
-    "ty==0.0.107",
+    "pytest==9.2.0",
+    "ruff==0.17.7",
+    "ty==1.4.0",
 ]
 
 [tool.uv]
