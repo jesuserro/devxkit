@@ -1751,6 +1751,14 @@ def test_sanitize_redacts_additional_token_shapes(raw):
     assert "[REDACTED]" in obs.sanitize(f"value {raw} end")
 
 
+@pytest.mark.parametrize("body", ["a" * 36, "a" * 36 + ".synthetic-tail_" * 30 + "end_"])
+def test_sanitize_redacts_entire_github_app_token(body):
+    token = "ghs_" + body
+    assert obs.sanitize(f"value {token} end") == "value [REDACTED] end"
+    assert obs.sanitize(f"Bearer {token} end") == "[REDACTED] end"
+    assert obs.sanitize(f'token="{token}" end') == 'token="[REDACTED]" end'
+
+
 def test_sanitize_redacts_secret_assignments_but_keeps_prose():
     # Synthetic redaction input only; never used for authentication.
     out = obs.sanitize('password = "hunter2hunter2" and api_key: abcdefgh1234 ok')  # gitleaks:allow

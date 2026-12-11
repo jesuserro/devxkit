@@ -775,6 +775,15 @@ def test_untrusted_fields_are_scrubbed_including_bare_tokens(
     assert Scrubber(include_paths=True).text("/home/zed/x") == "/home/zed/x"
 
 
+@pytest.mark.parametrize("body", ["a" * 36, "a" * 36 + ".synthetic-tail_" * 30 + "end_"])
+def test_scrubber_redacts_entire_github_app_token(body: str) -> None:
+    token = "ghs_" + body
+    scrubber = Scrubber()
+    assert scrubber.text(f"value {token} end") == "value *** end"
+    assert scrubber.text(f"Bearer {token} end") == "*** end"
+    assert scrubber.text(f'token="{token}" end') == "token=*** end"
+
+
 def test_toolchain_versions_come_from_status_rows_without_new_tool_calls(
     tmp_path: Path, opts: repo.Options, monkeypatch: pytest.MonkeyPatch
 ) -> None:
