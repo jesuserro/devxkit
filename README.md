@@ -311,7 +311,7 @@ GitHub Actions runs the locked lock/format/lint/type/full-pytest gate and the
 installed wheel smoke on pull requests. Pushes to `main` run a lightweight
 sentinel against the exact pushed SHA: lock/version and current CI, catalog,
 toolchain and capability contracts. The historical DIL comment callback was
-removed in v0.9.14: comments do not trigger CI. CI pins uv 0.13.9; the compatible
+removed in v0.9.14: comments do not trigger CI. CI pins uv 0.13.14; the compatible
 project range admits Dependabot's uv 0.13.7.
 
 ## Compatibility notes

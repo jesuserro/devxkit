@@ -10,6 +10,7 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
+[DevXKit v1.20.1](v1.20.1.md) covers GitHub App installation-token redaction and validation-tool updates.
 [DevXKit v1.20.0](v1.20.0.md) covers the opt-in local CI host slot and PR continuation (#67).
 
 [DevXKit v1.18.0](v1.18.0.md) is a canonical release note in the
