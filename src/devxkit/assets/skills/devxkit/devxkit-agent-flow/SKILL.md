@@ -126,7 +126,13 @@ decision, not an autonomous recovery.
 
 ## Test gates and handoff
 
-Run focused checks, then the repository's required full lint/type/test gates.
+For routine public DevXKit (DXK) and WorkstationKit (WSK) PRs, run fast,
+focused native checks and complete any applicable local-only validation
+obligations. Run exhaustive local validation when explicitly requested or
+when a specific local obligation requires it. GitHub supplies the required
+hosted evidence. Follow the governing validation policy for every other
+repository.
+
 Record actual commands, exit codes, skips and unavailable dependencies. A missing
 tool or external service is unverified evidence, never a pass. Do not install or
 reconfigure global runtime to make a check green without task authorization.

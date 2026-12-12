@@ -16,19 +16,14 @@ Identify copied or adapted code, its source revision, license and retained
 notices. Disclose substantive AI assistance and review its output. Do not
 assume dependencies share this project's license.
 
-Run the canonical gate:
+Run fast, focused native checks for the change and complete any applicable
+local-only validation obligations. Report the checks with the contribution.
+GitHub Actions runs exhaustive PR validation and wheel smoke. Required
+hosted checks and maintainer review govern integration.
 
-```bash
-uv lock --check
-uv run --locked ruff format --check .
-uv run --locked ruff check .
-uv run --locked ty check
-uv run --locked pytest
-```
-
-Build a wheel and run `tests/standalone/clean_home_check.sh` in a disposable
-validation environment as described in [standalone validation](docs/validation.md).
-Local checks do not replace PR CI or maintainer review. Publication, remote
-settings and host activation require separate maintainer authorization.
+The exhaustive local commands, exact-head runner and disposable wheel smoke
+are available in [standalone validation](docs/validation.md) for explicit
+local validation. Publication, remote settings and host activation require
+separate maintainer authorization.
 Report vulnerabilities through [SECURITY.md](SECURITY.md), without posting
 secrets or exploit details in an issue or PR.

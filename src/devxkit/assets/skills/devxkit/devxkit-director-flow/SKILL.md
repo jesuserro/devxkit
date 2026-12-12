@@ -74,8 +74,13 @@ stop event or a log end is not proof of stopping or of success.
   account, repository permission and branch history evidence before handoff
   for publication. Investigate HOLD and unknown results within the operator's
   Git and GitHub configuration authority.
-- Re-run (or verify evidence for) the repository's native validation on the
-  exact HEAD; never deselect tests to create a pass.
+- For routine public DevXKit (DXK) and WorkstationKit (WSK) PRs, verify focused
+  native checks and applicable local-only validation obligations on the exact
+  implementation revision. Run exhaustive local validation when explicitly
+  requested or when a specific local obligation requires it. Local CI
+  receipts provide context only for the hosted verdict. Preserve the
+  governing validation policy for every other repository. Never deselect
+  tests to create a pass.
 - Publish by ordinary PR when authorized. CI binds to the exact PR HEAD SHA and
   base; any push or rebase invalidates earlier evidence. Missing, pending or
   skipped required checks are not PASS. `devxkit delivery gate --pr N`

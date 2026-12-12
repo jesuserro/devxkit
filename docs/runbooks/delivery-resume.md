@@ -1,9 +1,12 @@
 # Resume an ordinary PR
 
-Record the canonical repository, PR number, exact head and base SHA, and the
-local full validation receipt. Use the same repository checkout when resuming.
-The implementing worker stops at the ordinary PR and hands off its evidence
-for independent Director review.
+Record the canonical repository, PR number, exact head and base SHAs, and
+results from focused native checks and any applicable local-only validation
+obligations. Include the full local validation receipt only if a full run was
+executed. The hosted gate determines HOLD independently of local receipt
+availability. Use the same repository checkout when resuming. The implementing
+worker stops at the ordinary PR and hands off its evidence for independent
+Director review.
 
 1. Run `devxkit delivery gate --pr N --wait --json` from the repository.
    The polling budget is bounded. If checks have yet to appear or the budget

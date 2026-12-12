@@ -5,6 +5,11 @@ in `pyproject.toml`. The lockfile defines the development toolchain.
 
 ## Canonical local gate
 
+For routine public DevXKit PRs, use focused native checks and complete any
+applicable local-only obligations. GitHub Actions runs the exhaustive PR
+suite and wheel smoke. Use the full local gate when explicitly requested
+or when a specific local obligation requires it.
+
 ```bash
 uv lock --check
 uv run --locked ruff format --check .

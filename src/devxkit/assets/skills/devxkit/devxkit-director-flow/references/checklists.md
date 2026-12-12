@@ -31,8 +31,9 @@
 
 ## Integration
 - [ ] Diff reviewed against scope; nothing unrelated
-- [ ] Native validation run on the exact HEAD
-- [ ] PR HEAD SHA = tested SHA; all required checks green (none skipped/missing)
+- [ ] Focused native checks and applicable local obligations verified on the exact
+  implementation revision, with exhaustive local evidence where required by policy
+- [ ] Exact PR HEAD and base verified against all required green hosted checks
 - [ ] Merge only if authorized; merged main SHA and sentinel verified
 - [ ] Dependents rebased/started from the merged SHA
 
