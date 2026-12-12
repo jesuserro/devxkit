@@ -31,7 +31,7 @@ lives in `pyproject.toml`.
 | Skill catalog | `devxkit skills list` |
 | Director procedure | `devxkit skills show devxkit-director-flow` |
 | Human/AI HTML catalog | `devxkit catalog export PATH` |
-| Validation gate | Native commands from `.project.toml` |
+| Routine PR validation | Focused native checks, then required GitHub checks |
 
 ## Current operating model
 
@@ -74,7 +74,14 @@ Directors: load the packaged `devxkit-director-flow` skill (workers use
 
 ## Validation gate
 
-Run the canonical gate before any handoff:
+For routine public DevXKit PRs, run fast, focused native checks relevant to
+the change before handoff. Complete any local-only validation obligations
+that apply to the change. GitHub Actions runs exhaustive PR validation
+and wheel smoke. Verify required hosted checks against the exact PR head
+and base, then verify the sentinel at the exact merge commit.
+
+The exhaustive local gate is available when explicitly requested or when
+a specific local obligation requires it:
 
 ```bash
 uv lock --check
@@ -84,8 +91,9 @@ uv run --locked ty check
 uv run --locked pytest
 ```
 
-Run these native commands for ordinary work. The prepared-slice interface
-`devxkit agent validate <issue-number>` remains optional legacy compatibility.
+See [standalone validation](docs/validation.md) for the exact-head local runner
+and wheel smoke. The prepared-slice interface
+`devxkit agent validate <issue-number>` retains its configured gate.
 
 ## Documentation index
 

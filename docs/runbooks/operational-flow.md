@@ -16,7 +16,10 @@ Record issue/scope, base SHA, branch, worktree and agent assignment.
 ## Worker
 
 Read repository instructions and validate workspace identity. Implement only
-assigned scope; use native tests from `.project.toml` or the project contract.
+the assigned scope. For routine public DevXKit PRs, run focused native checks
+from the project contract and complete any applicable local-only validation
+obligations. Run exhaustive local validation when explicitly requested or
+when a specific local obligation requires it.
 Use `devxkit delivery preflight --github --json` when GitHub reads are in
 scope to check redacted identity and delivery prerequisites. Record unknown
 evidence explicitly.

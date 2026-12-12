@@ -15,7 +15,7 @@ No external skill-creator tool is required.
 - Does every claim map to a verified command or doc? Unknown stays unknown.
 - Does it add authority the repo or user did not grant? Remove it.
 - Do tests cover frontmatter, required sections, references and distribution?
-- Run the repository's canonical gate and a clean-HOME install/export smoke.
+- Follow the repository's validation policy and run a clean-HOME install/export smoke.
 
 ## Distribute
 - Source of truth: the packaged tree under `src/devxkit/assets/skills/devxkit/`.
