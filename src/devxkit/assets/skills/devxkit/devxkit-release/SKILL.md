@@ -25,11 +25,15 @@ GitHub MCP is not the release publisher. `devxkit release` governs the bounded
 3. Review and merge the final preparation commit to `main`.
 4. Update local `main` so `HEAD == origin/main` and keep the tree clean.
 5. Run `devxkit release plan --version X.Y.Z`.
-6. Review blockers, warnings, tag state, notes, and planned operations.
+6. Review blockers, warnings, tag state, tagger identity, notes, and planned
+   operations.
 7. Run `devxkit release create --version X.Y.Z --dry-run`.
-8. Obtain explicit human approval for real publication.
+8. Obtain explicit human approval for real publication, unless the operator or
+   Director assignment names the authorization flags for this repository and
+   version.
 9. Run `devxkit release create --version X.Y.Z --yes`.
-10. Verify with `gh release view vX.Y.Z`.
+10. Verify with `gh release view vX.Y.Z` and confirm the tag's tagger is the
+    account's noreply address.
 11. Perform branch cleanup separately after release verification.
 
 ## Safety contract
@@ -45,6 +49,27 @@ GitHub MCP is not the release publisher. `devxkit release` governs the bounded
   missing, rerun safely: only the GitHub Release is created.
 - The command does not edit or commit version files, release notes, or changelog.
 
+## Tagger identity
+
+An annotated tag carries its own tagger. GitHub rejects a push that would
+publish a private address (GH007), so the plan verifies the tagger against the
+authenticated GitHub account and reports a typed verdict without printing any
+address.
+
+- A tagger that is not the account's noreply address holds the release.
+- `--tagger-noreply` signs the tag with the account's noreply address for that
+  one command. Git configuration is not modified. The created tag is verified
+  with or without it.
+- `HEAD` must equal the live remote main, and `create` revalidates live state
+  against the reviewed plan before each mutation. The tag is pushed as the exact
+  created object, never forced.
+- `REJECTED_LOCAL_TAG` means a local tag at HEAD is absent from the remote and
+  has a non-noreply tagger. `--recover-rejected-tag OBJECT` authorizes replacing
+  only that inspected object, by compare-and-swap, once. Another account's tag
+  or an unverifiable account is never replaceable. A tag on the remote is never
+  deleted or rewritten. A GH007 rejection stops with a HOLD; it is not retried.
+- A `HOLD [<code>]` message is a typed stop. Report it; do not work around it.
+
 ## Commands
 
 ```bash
@@ -52,6 +77,8 @@ devxkit release plan --version 0.3.0
 devxkit release create --version 0.3.0 --dry-run
 # Human-only after explicit approval:
 devxkit release create --version 0.3.0 --yes
+# Only when the assignment names these flags and the inspected object:
+devxkit release create --version 0.3.0 --yes --tagger-noreply --recover-rejected-tag OBJECT
 gh release view v0.3.0
 ```
 
@@ -83,7 +110,8 @@ uv tool install --constraints constraints.txt .
 
 ## Stop conditions
 
-- Stop on any blocker or tag conflict.
+- Stop on any blocker, tag conflict or typed HOLD.
 - Do not bypass the `main`, clean-tree, origin parity, or reviewed-notes guards.
-- Do not use GitHub MCP, force-push, delete tags, or create follow-up commits
-  after tagging.
+- Do not use GitHub MCP, force-push, delete or rewrite a published tag, or
+  create follow-up commits after tagging. The only deletion is the authorized
+  compare-and-swap replacement of one unpublished rejected local tag.

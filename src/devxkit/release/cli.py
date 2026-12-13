@@ -18,10 +18,38 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
+TaggerNoreply = Annotated[
+    bool,
+    typer.Option(
+        "--tagger-noreply",
+        help=(
+            "Sign the annotated tag with the authenticated GitHub account's noreply "
+            "address for this command only; Git configuration is not modified."
+        ),
+    ),
+]
+RecoverRejectedTag = Annotated[
+    str | None,
+    typer.Option(
+        "--recover-rejected-tag",
+        metavar="OBJECT",
+        help=(
+            "Full object name of one inspected unpublished local tag whose tagger is "
+            "not a GitHub noreply (GH007). Only that exact object is replaced, after "
+            "compare-and-swap verification. Published tags are never deleted or rewritten."
+        ),
+    ),
+]
 
-def _build(version: str):
+
+def _build(version: str, *, tagger_noreply: bool, recover_rejected_tag: str | None):
     try:
-        return build_release_plan(Path.cwd(), version)
+        return build_release_plan(
+            Path.cwd(),
+            version,
+            tagger_noreply=tagger_noreply,
+            recover_rejected_tag=recover_rejected_tag,
+        )
     except ReleaseError as error:
         typer.echo(f"ERROR: {error}", err=True)
         raise typer.Exit(code=2) from None
@@ -33,9 +61,11 @@ def plan_command(
         str,
         typer.Option("--version", help="Stable numeric SemVer (MAJOR.MINOR.PATCH)."),
     ],
+    tagger_noreply: TaggerNoreply = False,
+    recover_rejected_tag: RecoverRejectedTag = None,
 ) -> None:
     """Inspect release readiness without mutating Git, GitHub, or files."""
-    plan = _build(version)
+    plan = _build(version, tagger_noreply=tagger_noreply, recover_rejected_tag=recover_rejected_tag)
     typer.echo(render_release_plan(plan), nl=False)
     if not plan.can_create and plan.state is not ReleaseState.ALREADY_RELEASED:
         raise typer.Exit(code=1)
@@ -55,6 +85,8 @@ def create_command(
         bool,
         typer.Option("--yes", help="Confirm real tag push and GitHub Release publication."),
     ] = False,
+    tagger_noreply: TaggerNoreply = False,
+    recover_rejected_tag: RecoverRejectedTag = None,
 ) -> None:
     """Publish a governed release or preview it with --dry-run."""
     if dry_run and yes:
@@ -68,7 +100,7 @@ def create_command(
         )
         raise typer.Exit(code=2)
 
-    plan = _build(version)
+    plan = _build(version, tagger_noreply=tagger_noreply, recover_rejected_tag=recover_rejected_tag)
     typer.echo(render_release_plan(plan), nl=False)
     if plan.state is ReleaseState.ALREADY_RELEASED:
         typer.echo(f"Already released: {plan.version.tag}; no operations performed.")

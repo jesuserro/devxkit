@@ -277,6 +277,11 @@ Most commands inspect or render. Bounded mutators require explicit flags:
 
 - `devxkit release create --yes` can publish an already-reviewed release only
   from clean, synchronized `main`; agents must not pass `--yes` autonomously.
+  The plan verifies the tag's tagger against the authenticated GitHub account
+  and never prints an address. `--tagger-noreply` signs the tag with the
+  account's noreply address for that command only, and
+  `--recover-rejected-tag OBJECT` authorizes replacing one inspected unpublished
+  local tag object that GitHub rejected (GH007); see [release identity](docs/release-identity.md).
 - `devxkit agent slice start` changes Git state by creating/checking out the
   prepared feature branch.
 - `devxkit agent validate` is a compatibility gate for explicitly prepared slices.
