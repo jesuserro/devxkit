@@ -100,6 +100,7 @@ and wheel smoke. The prepared-slice interface
 - `README.md` — install, quick start, reusable skills, ownership boundary.
 - `docs/runbooks/operational-flow.md` — current multi-agent flow.
 - `docs/runbooks/final-gate.md` — CI, integration, release and cleanup.
+- `docs/release-identity.md` — release tagger identity preflight, authorization and GH007 recovery.
 - `docs/legacy-dil.md` — frozen historical reference only.
 - `docs/project-adoption.md` — `.project.toml` and adoption diagnostics.
 - `docs/agent-observability.md` — `devxkit agent status` / `tail` contracts.

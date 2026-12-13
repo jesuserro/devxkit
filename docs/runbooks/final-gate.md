@@ -22,6 +22,9 @@ Current workflow for the public DevXKit release. Applies to a task authorized fo
 4. Merge after green CI when authorized. Verify the exact merged main sentinel.
 5. Publish the intended version/tag/release only when required. Recheck release
    identity and sync main; do not activate workstation tooling as a side effect.
+   The release plan verifies the tag's tagger; a private tagger holds the
+   release, and replacing a rejected unpublished tag needs explicit
+   authorization (see [release identity](../release-identity.md)).
 6. Close completed issues and applicable milestones, remove only integrated
    task branches/worktrees after checking ownership and cleanliness, and report
    evidence, limitations and residual work. Stop at the agreed checkpoint.
