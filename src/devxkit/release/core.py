@@ -36,7 +36,6 @@ _GITHUB_REPOSITORY = re.compile(
     r"(?P<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
     re.ASCII,
 )
-_DETAIL_LIMIT = 200
 
 
 class CommandRunner(Protocol):
@@ -116,6 +115,7 @@ class ReleasePlan:
     # Exact tag object the operator authorized for replacement, if any.
     recover_rejected_tag: str | None = None
     notes_sha256: str | None = None
+    remote_tag_object: str | None = None
     github_repository: str | None = None
 
 
@@ -173,18 +173,18 @@ def _run(
 def _required(result: subprocess.CompletedProcess[str], description: str) -> str:
     if result.returncode == 0:
         return result.stdout.strip()
-    # Diagnostics may echo a remote URL or credentials: strip userinfo and cap it.
-    detail = _USERINFO.sub("", (result.stderr or result.stdout).strip())[:_DETAIL_LIMIT]
-    message = f"unable to {description}"
-    if detail:
-        message = f"{message}: {detail}"
-    raise ReleaseError(message)
+    # Subprocess output can carry a URL, token or private address: never show it.
+    raise ReleaseError(f"unable to {description}")
 
 
 def _ls_remote(
     run: CommandRunner, root: Path, refs: list[str], *, tags: bool = False
 ) -> dict[str, str] | None:
-    """Read live remote refs. ``None`` on any failure or malformed line (fail closed)."""
+    """Read live remote refs, failing closed (``None``) on any irregularity.
+
+    A failure, a malformed row, a duplicate, a ref that was not requested, or a
+    peeled row without its tag object all count as irregular.
+    """
     argv = ["git", "ls-remote", *(["--tags"] if tags else []), "origin", *refs]
     result = run(argv, root)
     if result.returncode != 0:
@@ -192,14 +192,49 @@ def _ls_remote(
     found: dict[str, str] = {}
     for line in result.stdout.splitlines():
         match = _LS_REMOTE_LINE.fullmatch(line)
-        if match is None:
+        if match is None or match[2] not in refs or match[2] in found:
             return None
         found[match[2]] = match[1]
+    if any(name.endswith("^{}") and name.removesuffix("^{}") not in found for name in found):
+        return None
     return found
 
 
-def _remote_tag_head(refs: dict[str, str], tag: str) -> str | None:
-    return refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")
+def _remote_tag(refs: dict[str, str], tag: str) -> tuple[str | None, str | None]:
+    """Return ``(tag object, peeled commit)`` of a remote tag, or ``(None, None)``."""
+    raw = refs.get(f"refs/tags/{tag}")
+    return raw, refs.get(f"refs/tags/{tag}^{{}}") or raw
+
+
+def _effective_origin(run: CommandRunner, root: Path) -> tuple[str | None, str | None, str | None]:
+    """Resolve where Git would really fetch from and push to.
+
+    Returns ``(fetch URL, github slug, problem)``. Rewrites such as ``insteadOf``,
+    ``pushInsteadOf`` and ``pushurl`` are already applied by ``git remote get-url``.
+    Exactly one fetch and one push destination must exist and name one repository.
+    """
+    urls: list[str] = []
+    for argv in (
+        ["git", "remote", "get-url", "--all", "origin"],
+        ["git", "remote", "get-url", "--push", "--all", "origin"],
+    ):
+        result = run(argv, root)
+        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if result.returncode != 0 or len(lines) != 1:
+            return (
+                None,
+                None,
+                "origin must have exactly one effective fetch URL and one effective push URL",
+            )
+        urls.append(lines[0])
+    matches = [_GITHUB_REPOSITORY.fullmatch(url) for url in urls]
+    if not all(matches):
+        return urls[0], None, "origin is not a github.com repository"
+    slugs = {match["slug"].lower() for match in matches if match}
+    if len(slugs) != 1:
+        return urls[0], None, "origin fetch and push URLs resolve to different repositories"
+    first = matches[0]
+    return urls[0], first["slug"] if first else None, None
 
 
 def _live_main(run: CommandRunner, root: Path) -> str | None:
@@ -309,18 +344,11 @@ def build_release_plan(
     if working_tree != "clean":
         blockers.append("working tree must be clean")
 
-    origin_result = run(["git", "config", "--get", "remote.origin.url"], root)
-    origin_exists = origin_result.returncode == 0 and bool(origin_result.stdout.strip())
-    repository = origin_result.stdout.strip() if origin_exists else str(root)
-    github_repository: str | None = None
-    if not origin_exists:
-        blockers.append("origin remote is missing")
-    else:
-        slug_match = _GITHUB_REPOSITORY.fullmatch(repository)
-        if slug_match is None:
-            blockers.append("origin is not a github.com repository")
-        else:
-            github_repository = slug_match["slug"]
+    fetch_url, github_repository, origin_problem = _effective_origin(run, root)
+    origin_exists = fetch_url is not None
+    repository = fetch_url or str(root)
+    if origin_problem is not None:
+        blockers.append(origin_problem)
 
     # The cached remote-tracking ref can be stale, so read the live remote main.
     live_main = _live_main(run, root) if origin_exists else None
@@ -354,6 +382,7 @@ def build_release_plan(
         blockers.append(f"local tag {version.tag} does not point to HEAD")
 
     remote_head: str | None = None
+    remote_object: str | None = None
     if origin_exists:
         remote_refs = _ls_remote(
             run,
@@ -364,7 +393,7 @@ def build_release_plan(
         if remote_refs is None:
             blockers.append(f"unable to inspect remote tag {version.tag}")
         else:
-            remote_head = _remote_tag_head(remote_refs, version.tag)
+            remote_object, remote_head = _remote_tag(remote_refs, version.tag)
     remote_tag_status = "missing" if remote_head is None else "at HEAD"
     if remote_head is not None and remote_head != head:
         remote_tag_status = f"conflict ({remote_head})"
@@ -531,6 +560,7 @@ def build_release_plan(
         local_tag_object=local_tag.object if local_tag else None,
         scoped_tagger=scoped_tagger,
         recover_rejected_tag=recover_rejected_tag,
+        remote_tag_object=remote_object,
         notes_sha256=notes_sha256,
         github_repository=github_repository,
     )
@@ -576,6 +606,7 @@ def execute_release_plan(
         plan,
         run,
         remote_tag="head" if resuming else "absent",
+        remote_object=plan.remote_tag_object,
         local=(None if plan.state is ReleaseState.FRESH else existing),
         check_local=not resuming,
     )
@@ -610,8 +641,19 @@ def execute_release_plan(
             )
         executed.append(tuple(argv))
     if pushed is not None:
-        _revalidate(plan, run, remote_tag="absent", local=pushed, check_local=True)
-        argv = ["git", "push", "origin", f"{pushed}:refs/tags/{tag}"]
+        _revalidate(
+            plan, run, remote_tag="absent", remote_object=None, local=pushed, check_local=True
+        )
+        # One explicit refspec: no mirror, follow-tags or configured push refs.
+        argv = [
+            "git",
+            "-c",
+            "remote.origin.mirror=false",
+            "push",
+            "--no-follow-tags",
+            "origin",
+            f"{pushed}:refs/tags/{tag}",
+        ]
         result = run(argv, plan.root)
         if result.returncode != 0:
             # GitHub explains GH007 in the push output. It may also echo the
@@ -632,7 +674,14 @@ def execute_release_plan(
             )
         executed.append(tuple(argv))
     # A concurrent writer can change the remote while the tag is pushed.
-    _revalidate(plan, run, remote_tag="head", local=pushed, check_local=False)
+    _revalidate(
+        plan,
+        run,
+        remote_tag="head",
+        remote_object=pushed or plan.remote_tag_object,
+        local=pushed,
+        check_local=False,
+    )
     executed.append(
         _succeed(
             run,
@@ -686,15 +735,19 @@ def _revalidate(
     run: CommandRunner,
     *,
     remote_tag: str,
+    remote_object: str | None,
     local: str | None,
     check_local: bool,
 ) -> None:
     """Fail closed unless live state still matches the reviewed plan.
 
-    ``remote_tag`` is ``"absent"`` or ``"head"``. ``local`` is the expected local
-    tag object (``None`` means no local tag) and is compared only if ``check_local``.
-    A remote can still change between this check and the next command; Git's
-    non-force push and ``--verify-tag`` are what close that remaining window.
+    ``remote_tag`` is ``"absent"`` or ``"head"``; for ``"head"`` the remote tag
+    object must equal ``remote_object`` and peel to the reviewed HEAD. ``local`` is
+    the expected local tag object (``None`` means no local tag), compared only if
+    ``check_local``.
+    A remote can still change after this check. A non-force push refuses an
+    existing tag, and ``--verify-tag`` only checks that the tag exists, so the
+    target is bound by this check alone.
     """
     root, tag = plan.root, plan.version.tag
     branch = run(["git", "symbolic-ref", "--short", "-q", "HEAD"], root)
@@ -706,6 +759,14 @@ def _revalidate(
     head = run(["git", "rev-parse", "HEAD"], root)
     if head.returncode != 0 or head.stdout.strip() != plan.head:
         raise _changed("HEAD changed")
+    _, slug, problem = _effective_origin(run, root)
+    if (
+        problem is not None
+        or slug is None
+        or plan.github_repository is None
+        or slug.lower() != plan.github_repository.lower()
+    ):
+        raise _changed("the effective origin fetch or push destination")
     if _live_main(run, root) != plan.head:
         raise _changed("live origin/main no longer equals the reviewed HEAD")
     if plan.notes_sha256 is None or _notes_digest(root / plan.version.notes_path) != (
@@ -715,9 +776,9 @@ def _revalidate(
     refs = _ls_remote(run, root, [f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"], tags=True)
     if refs is None:
         raise _changed("the remote tag could not be inspected")
-    remote = _remote_tag_head(refs, tag)
-    if (remote_tag == "absent" and remote is not None) or (
-        remote_tag == "head" and remote != plan.head
+    raw, peeled = _remote_tag(refs, tag)
+    if (remote_tag == "absent" and raw is not None) or (
+        remote_tag == "head" and (raw is None or peeled != plan.head or raw != remote_object)
     ):
         raise _changed(f"the remote tag {tag} state changed")
     if check_local:

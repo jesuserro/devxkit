@@ -29,7 +29,7 @@ The address is compared with the authenticated GitHub account (`gh api user`):
 Environment overrides such as `GIT_COMMITTER_EMAIL` take precedence over
 configuration, so the preflight follows the effective value. The plan reports
 only a verdict, a typed reason and the names of the influencing sources. It
-never prints an address, a name or a subprocess diagnostic.
+never prints an address, a name or any subprocess output.
 
 ## Live state and binding
 
@@ -39,6 +39,13 @@ missing or malformed answer blocks the release. `origin` must be a `github.com`
 repository, and `gh repo view` must resolve it to the same `owner/repo`; every
 `gh release` call is pinned to it with `--repo`.
 
+The origin check uses the effective destinations, not the raw `remote.origin.url`:
+`git remote get-url --all origin` (fetch) and `git remote get-url --push --all
+origin` (push), which already apply `insteadOf`, `pushInsteadOf` and `pushurl`.
+There must be exactly one of each and both must name the same `github.com`
+repository; zero, several, or different repositories block the release, and the
+check is repeated before every mutation.
+
 The plan records the exact `HEAD`, the SHA-256 of the reviewed notes, the
 inspected local tag object and the authorization. Before any mutation, and
 again before the push and before the GitHub Release, `create` revalidates the
@@ -46,8 +53,12 @@ branch (`main`), a clean tree, `HEAD`, the live remote main, the notes digest,
 the local tag object and the remote tag state. Any difference is
 `HOLD [release_state_changed]` and nothing is modified.
 
-The tag is pushed as the exact object, never as a name resolved later:
-`git push origin <object>:refs/tags/vX.Y.Z`, without force. After creating a
+The tag is pushed as the exact object, never as a name resolved later, as one
+explicit refspec without force: `git -c remote.origin.mirror=false push
+--no-follow-tags origin <object>:refs/tags/vX.Y.Z`. Mirror, follow-tags and
+configured push refs cannot add other refs. After the push, and on a resume, the
+remote tag object itself must equal that object and peel to the reviewed `HEAD`.
+`ls-remote` rows that are malformed, duplicated or not requested fail closed. After creating a
 tag, the command reads it back and requires an annotated tag at the exact
 `HEAD` whose tagger is the authenticated account's noreply address. That check
 runs with or without `--tagger-noreply`.
@@ -138,8 +149,9 @@ contain an address, a credential or raw subprocess output.
 
 - A remote can change between the last live check and the next command. That
   window cannot be removed without rewriting remote state. Git refuses a
-  non-force push over an existing tag, `gh release create --verify-tag` refuses
-  a missing tag, and nothing here forces or rewrites a remote ref.
+  non-force push over an existing tag. `gh release create --verify-tag` checks
+  only that the tag exists, not what it points to, so the target is bound by the
+  live revalidation alone. Nothing here forces or rewrites a remote ref.
 - The account's email privacy setting and its push permission cannot be read.
   The preflight proves only that the tag object carries the account's noreply
   address.

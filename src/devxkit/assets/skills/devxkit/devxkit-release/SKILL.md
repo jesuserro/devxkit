@@ -41,8 +41,10 @@ GitHub MCP is not the release publisher. `devxkit release` governs the bounded
 - `plan` and `create --dry-run` are read-only.
 - Real publication requires `--yes`; agents must not pass it autonomously.
 - Publication is allowed only from clean, synchronized `main` with reviewed notes.
-- The mutator creates an annotated tag, pushes only that tag, then uses
-  `gh release create --verify-tag`.
+- The mutator creates an annotated tag, pushes only that exact tag object as one
+  explicit refspec, then uses `gh release create --verify-tag`, which checks only
+  that the tag exists. Origin must have exactly one effective fetch and push URL
+  for the same github.com repository.
 - Existing tags at another commit block publication; tags are never forced or
   deleted automatically.
 - If the remote tag is already at the expected HEAD and the GitHub Release is

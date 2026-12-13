@@ -48,7 +48,13 @@ GH007 = (
     " ! [remote rejected] v0.3.0 -> v0.3.0 (push declined due to email privacy constraints)\n"
 )
 TAG_REF_FORMAT = "--format=%(objecttype)%00%(objectname)%00%(taggeremail)"
-MUTATIONS = ("git tag -a", "git push", "gh release create", "git update-ref")
+PUSH = ["git", "-c", "remote.origin.mirror=false", "push", "--no-follow-tags", "origin"]
+MUTATIONS = (
+    "git tag -a",
+    "git -c remote.origin.mirror=false push",
+    "gh release create",
+    "git update-ref",
+)
 RELEASE = [
     "gh",
     "release",
@@ -95,11 +101,16 @@ class FakeRunner:
         main_fails: bool = False,
         repo_name: str | None = "example/repo",
         intercept: object = None,
+        push_origin: str | None = None,
+        tags_ls_remote: str | None = None,
+        remote_tag_object: str | None = None,
     ) -> None:
         self.root = root
         self.branch = branch
         self.dirty = dirty
         self.origin = origin
+        self.fetch_urls = [origin]
+        self.push_urls = [origin if push_origin is None else push_origin]
         self.origin_head = origin_head
         self.merged_tags = merged_tags
         self.local_tag_head = local_tag_head
@@ -110,6 +121,8 @@ class FakeRunner:
             else None
         )
         self.remote_tag_head = remote_tag_head
+        self.remote_tag_object = remote_tag_object or ("f" * 40 if remote_tag_head else None)
+        self.tags_ls_remote = tags_ls_remote
         self.release_exists = release_exists
         self.auth = auth
         self.account = account
@@ -150,8 +163,12 @@ class FakeRunner:
             return self._result(argv, stdout=f"{self.branch}\n")
         if command == ("git", "status", "--porcelain"):
             return self._result(argv, stdout=" M tracked.txt\n" if self.dirty else "")
-        if command == ("git", "config", "--get", "remote.origin.url"):
-            return self._result(argv, stdout=f"{self.origin}\n")
+        if command in {
+            ("git", "remote", "get-url", "--all", "origin"),
+            ("git", "remote", "get-url", "--push", "--all", "origin"),
+        }:
+            urls = self.fetch_urls if "--push" not in command else self.push_urls
+            return self._result(argv, stdout="".join(f"{url}\n" for url in urls))
         if command == ("git", "ls-remote", "origin", "refs/heads/main"):
             if self.main_fails:
                 return self._result(argv, returncode=128, stderr=f"fatal: {ORIGIN}\n")
@@ -185,12 +202,15 @@ class FakeRunner:
         ):
             if self.ls_remote_fails:
                 return self._result(argv, returncode=128, stderr="fatal: remote error\n")
+            if self.tags_ls_remote is not None:
+                return self._result(argv, stdout=self.tags_ls_remote)
             if self.remote_tag_head is None:
                 return self._result(argv)
-            return self._result(
-                argv,
-                stdout=f"{self.remote_tag_head}\trefs/tags/{TAG}^{{}}\n",
-            )
+            raw = self.remote_tag_object
+            rows = f"{raw}\trefs/tags/{TAG}\n"
+            if raw != self.remote_tag_head:
+                rows += f"{self.remote_tag_head}\trefs/tags/{TAG}^{{}}\n"
+            return self._result(argv, stdout=rows)
         return self._late(argv, command)
 
     def _late(self, argv: list[str], command: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
@@ -269,10 +289,10 @@ class FakeRunner:
             self.created_objects.append(self.local_tag_object)
             self.local_tag_tagger = signer
             return self._result(argv)
-        if command[:3] == ("git", "push", "origin"):
+        if command[:6] == tuple(PUSH):
             assert "--force" not in command and "-f" not in command
             current = self.local_tag_object or self.local_tag_head
-            assert command[3] == f"{current}:refs/tags/{TAG}", command
+            assert command[6] == f"{current}:refs/tags/{TAG}", command
             self.pushes.append(argv)
             if self.push_errors:
                 error = self.push_errors.pop(0)
@@ -280,6 +300,7 @@ class FakeRunner:
                     self.after_failed_push()
                 return self._result(argv, returncode=1, stderr=error)
             self.remote_tag_head = HEAD
+            self.remote_tag_object = current
             return self._result(argv)
         if command[:3] == ("gh", "release", "create"):
             if self.release_fails:
@@ -416,12 +437,12 @@ def test_fresh_create_uses_annotated_tag_then_exact_push_then_gh(tmp_path: Path)
     fake.environments.clear()
     assert execute_release_plan(plan, runner=fake) == (
         ("git", "tag", "-a", TAG, "-m", "Release v0.3.0", HEAD),
-        ("git", "push", "origin", f"{fake.created_objects[0]}:refs/tags/{TAG}"),
+        (*PUSH, f"{fake.created_objects[0]}:refs/tags/{TAG}"),
         tuple(RELEASE),
     )
     assert _mutations(fake) == [
         ["git", "tag", "-a", TAG, "-m", "Release v0.3.0", HEAD],
-        ["git", "push", "origin", f"{fake.created_objects[0]}:refs/tags/{TAG}"],
+        [*PUSH, f"{fake.created_objects[0]}:refs/tags/{TAG}"],
         RELEASE,
     ]
     assert all(env is None for env in fake.environments)
@@ -442,7 +463,7 @@ def test_local_lightweight_tag_at_head_pushes_tag_then_creates_release(tmp_path:
     assert plan.tagger.reason is Reason.LOCAL_TAG_LIGHTWEIGHT
     fake.calls.clear()
     execute_release_plan(plan, runner=fake)
-    assert _mutations(fake) == [["git", "push", "origin", f"{HEAD}:refs/tags/{TAG}"], RELEASE]
+    assert _mutations(fake) == [[*PUSH, f"{HEAD}:refs/tags/{TAG}"], RELEASE]
 
 
 def test_tag_conflict_blocks_with_zero_mutation(tmp_path: Path) -> None:
@@ -632,7 +653,7 @@ def test_scoped_noreply_is_applied_to_the_tag_command_only(tmp_path: Path) -> No
     assert fake.environments[fake.calls.index(_mutations(fake)[0])] == scoped
     assert [call[:2] for call in _mutations(fake)] == [
         ["git", "tag"],
-        ["git", "push"],
+        ["git", "-c"],
         ["gh", "release"],
     ]
     assert all("--get" in call for call in fake.calls if call[:2] == ["git", "config"])
@@ -646,7 +667,7 @@ def test_created_tag_without_the_scoped_tagger_is_never_pushed(tmp_path: Path) -
         execute_release_plan(plan, runner=fake)
     assert held.value.code is HoldCode.TAG_FAILED
     assert PRIVATE not in str(held.value)
-    assert not any(call[:2] == ["git", "push"] for call in fake.calls)
+    assert not any("push" in call[:5] for call in fake.calls)
     assert not any(call[:3] == ["gh", "release", "create"] for call in fake.calls)
 
 
@@ -756,7 +777,7 @@ def test_authorized_recovery_replaces_only_the_inspected_tag_object(tmp_path: Pa
     assert executed == (
         ("git", "update-ref", "-d", f"refs/tags/{TAG}", TAG_OBJECT),
         tuple(tag),
-        ("git", "push", "origin", f"{fake.created_objects[0]}:refs/tags/{TAG}"),
+        (*PUSH, f"{fake.created_objects[0]}:refs/tags/{TAG}"),
         tuple(RELEASE),
     )
     assert fake.environments[fake.calls.index(tag)] == {
@@ -849,8 +870,19 @@ def test_real_repository_recovery_end_to_end(repo, tmp_path, monkeypatch) -> Non
     (repo / "releases" / f"{TAG}.md").write_text(f"# Release {TAG}\n", encoding="utf-8")
     git(repo, "add", "releases")
     git(repo, "commit", "-q", "-m", "notes")
-    git(repo, "remote", "add", "origin", "https://github.com/example/repo.git")
-    git(repo, "config", "url." + str(bare) + ".insteadOf", "https://github.com/example/repo.git")
+    git(repo, "remote", "add", "origin", str(bare))
+    # Test-only evidence: the local bare repository stands in for github.com. The
+    # effective-destination probe reports the GitHub URL; every other command is
+    # real, and the production checks themselves are not bypassed.
+    github = "https://github.com/example/repo.git"
+    real_run = _run
+
+    def with_effective_urls(argv, cwd, *, env=None):
+        if argv[:3] == ["git", "remote", "get-url"]:
+            return subprocess.CompletedProcess(argv, 0, f"{github}\n", "")
+        return real_run(argv, cwd, env=env)
+
+    monkeypatch.setattr("devxkit.release.core._run", with_effective_urls)
     git(repo, "push", "-q", "origin", "main")
     head = git(repo, "rev-parse", "HEAD")
 
@@ -914,7 +946,7 @@ def test_gh007_holds_on_the_exact_attempted_object_without_any_recovery(tmp_path
     assert created in message
     for secret in (PRIVATE, "ghp_secret", "sensitive"):
         assert secret not in message
-    assert fake.pushes == [["git", "push", "origin", f"{created}:refs/tags/{TAG}"]]
+    assert fake.pushes == [[*PUSH, f"{created}:refs/tags/{TAG}"]]
     assert not any(call[:2] == ["git", "update-ref"] for call in fake.calls)
     assert not any(call[:3] == ["gh", "release", "create"] for call in fake.calls)
     assert fake.local_tag_object == created
@@ -1087,7 +1119,7 @@ def test_race_after_push_does_not_create_a_release(tmp_path: Path) -> None:
     calls: list[int] = []
 
     def intercept(argv: list[str]) -> None:
-        if argv[:2] == ["git", "push"]:
+        if "push" in argv[:5]:
             calls.append(1)
         elif calls and argv[:3] == ["git", "ls-remote", "origin"]:
             fake.origin_head = "b" * 40
@@ -1104,7 +1136,7 @@ def test_push_names_the_created_object_and_never_forces(tmp_path: Path) -> None:
     plan, fake = _plan(tmp_path, tagger=NOREPLY)
     execute_release_plan(plan, runner=fake)
     created = fake.created_objects[0]
-    assert fake.pushes == [["git", "push", "origin", f"{created}:refs/tags/{TAG}"]]
+    assert fake.pushes == [[*PUSH, f"{created}:refs/tags/{TAG}"]]
     assert not any("--force" in call or "-f" in call for call in fake.calls)
 
 
@@ -1248,16 +1280,160 @@ def test_github_origin_forms_resolve_the_same_repository(tmp_path: Path, origin:
     assert plan.can_create is True
 
 
+@pytest.mark.parametrize(
+    "options",
+    (
+        {"push_origin": "https://github.com/other/repo.git"},
+        {"push_origin": "https://example.com/example/repo.git"},
+        {"origin": "https://github.com/example/repo.git", "push_origin": "/srv/mirror.git"},
+    ),
+)
+def test_fetch_and_push_destinations_must_name_the_same_github_repository(
+    tmp_path: Path, options: dict
+) -> None:
+    plan, fake = _plan(tmp_path, tagger=NOREPLY, **options)
+    assert plan.can_create is False
+    assert any("origin" in item for item in plan.blockers)
+    with pytest.raises(ReleaseError, match="blocked"):
+        execute_release_plan(plan, runner=fake)
+    assert _mutations(fake) == []
+
+
+@pytest.mark.parametrize("which", ("fetch", "push"))
+@pytest.mark.parametrize("urls", ([], [ORIGIN, "https://github.com/example/repo.git"]))
+def test_origin_needs_exactly_one_effective_fetch_and_push_url(
+    tmp_path: Path, which: str, urls: list[str]
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "releases").mkdir()
+    (root / "releases" / f"{TAG}.md").write_text("# notes\n", encoding="utf-8")
+    fake = FakeRunner(root, tagger=NOREPLY)
+    setattr(fake, f"{which}_urls", urls)
+    plan = _build(fake)
+    assert plan.can_create is False
+    assert any("exactly one effective fetch URL" in item for item in plan.blockers)
+    assert "ghp_secret" not in render_release_plan(plan)
+
+
+@pytest.mark.parametrize("which", ("fetch", "push"))
+def test_destination_drift_after_the_plan_never_mutates(tmp_path: Path, which: str) -> None:
+    plan, fake = _plan(tmp_path, tagger=NOREPLY)
+    setattr(fake, f"{which}_urls", ["https://github.com/other/repo.git"])
+    with pytest.raises(ReleaseHold) as held:
+        execute_release_plan(plan, runner=fake)
+    assert held.value.code is HoldCode.STATE_CHANGED
+    assert _mutations(fake) == []
+
+
+def test_destination_drift_between_creation_and_push_never_pushes(tmp_path: Path) -> None:
+    plan, fake = _plan(tmp_path, tagger=NOREPLY)
+    _drift(
+        fake,
+        ("git", "rev-parse", "--verify", "--quiet"),
+        push_urls=["https://github.com/other/repo.git"],
+    )
+    with pytest.raises(ReleaseHold) as held:
+        execute_release_plan(plan, runner=fake)
+    assert held.value.code is HoldCode.STATE_CHANGED
+    assert fake.pushes == []
+
+
+def test_push_is_one_explicit_refspec_without_mirror_or_follow_tags(tmp_path: Path) -> None:
+    plan, fake = _plan(tmp_path, tagger=NOREPLY)
+    execute_release_plan(plan, runner=fake)
+    (push,) = fake.pushes
+    assert push[: len(PUSH)] == PUSH
+    assert len(push) == len(PUSH) + 1
+    assert "--no-follow-tags" in push and "remote.origin.mirror=false" in push
+    assert not any(flag in push for flag in ("--mirror", "--tags", "--all", "--force"))
+
+
+def test_after_push_the_remote_must_hold_the_exact_object_and_peel_to_head(
+    tmp_path: Path,
+) -> None:
+    plan, fake = _plan(tmp_path, tagger=NOREPLY)
+
+    def swap_after_push(_argv: list[str]) -> None:
+        if fake.pushes:
+            fake.remote_tag_object = "9" * 40  # another object peeling to HEAD
+
+    fake.intercept = swap_after_push
+    with pytest.raises(ReleaseHold) as held:
+        execute_release_plan(plan, runner=fake)
+    assert held.value.code is HoldCode.STATE_CHANGED
+    assert not any(call[:3] == ["gh", "release", "create"] for call in fake.calls)
+
+
+def test_remote_tag_peeling_elsewhere_after_push_is_refused(tmp_path: Path) -> None:
+    plan, fake = _plan(tmp_path, tagger=NOREPLY)
+
+    def move_after_push(_argv: list[str]) -> None:
+        if fake.pushes:
+            fake.remote_tag_head = "b" * 40
+
+    fake.intercept = move_after_push
+    with pytest.raises(ReleaseHold) as held:
+        execute_release_plan(plan, runner=fake)
+    assert held.value.code is HoldCode.STATE_CHANGED
+    assert not any(call[:3] == ["gh", "release", "create"] for call in fake.calls)
+
+
+def test_resume_binds_the_inspected_remote_tag_object(tmp_path: Path) -> None:
+    plan, fake = _plan(tmp_path, tagger=PRIVATE, local_tag_head=HEAD, remote_tag_head=HEAD)
+    assert plan.state is ReleaseState.RESUMABLE
+    assert plan.remote_tag_object == "f" * 40
+    fake.remote_tag_object = "9" * 40
+    with pytest.raises(ReleaseHold) as held:
+        execute_release_plan(plan, runner=fake)
+    assert held.value.code is HoldCode.STATE_CHANGED
+    assert _mutations(fake) == []
+
+
+@pytest.mark.parametrize(
+    "rows",
+    (
+        f"{'f' * 40}\trefs/tags/{TAG}\n{'f' * 40}\trefs/tags/{TAG}\n",
+        f"{HEAD}\trefs/tags/{TAG}^{{}}\n",
+        f"{'f' * 40}\trefs/tags/{TAG}\n{HEAD}\trefs/tags/other^{{}}\n",
+        f"{'f' * 40}\trefs/tags/other\n",
+        f"{'f' * 40} refs/tags/{TAG}\n",
+        f"{'F' * 40}\trefs/tags/{TAG}\n",
+        "garbage\n",
+    ),
+)
+def test_malformed_duplicate_or_unexpected_remote_tag_rows_fail_closed(
+    tmp_path: Path, rows: str
+) -> None:
+    plan, fake = _plan(tmp_path, tagger=NOREPLY, tags_ls_remote=rows)
+    assert plan.can_create is False
+    assert f"unable to inspect remote tag {TAG}" in plan.blockers
+    with pytest.raises(ReleaseError, match="blocked"):
+        execute_release_plan(plan, runner=fake)
+    assert _mutations(fake) == []
+
+
+def test_main_rows_with_duplicates_or_extra_refs_fail_closed(tmp_path: Path) -> None:
+    for rows in (
+        f"{HEAD}\trefs/heads/main\n{HEAD}\trefs/heads/main\n",
+        f"{HEAD}\trefs/heads/main\n{HEAD}\trefs/heads/other\n",
+    ):
+        scratch = tmp_path / str(abs(hash(rows)))
+        scratch.mkdir()
+        plan, _ = _plan(scratch, tagger=NOREPLY, main_ls_remote=rows)
+        assert plan.can_create is False
+        assert "unable to verify the live origin/main" in plan.blockers
+
+
 def test_command_diagnostics_never_leak_credentials() -> None:
     from devxkit.release.core import _required
 
     failed = subprocess.CompletedProcess(
-        ["git"], 128, "", f"fatal: unable to access '{ORIGIN}': " + "x" * 500
+        ["git"], 128, PRIVATE, f"fatal: unable to access '{ORIGIN}' ghp_baretoken {PRIVATE}"
     )
     with pytest.raises(ReleaseError) as raised:
         _required(failed, "resolve HEAD")
-    assert "ghp_secret" not in str(raised.value)
-    assert len(str(raised.value)) < 300
+    assert str(raised.value) == "unable to resolve HEAD"
 
 
 def test_a_missing_executable_is_a_failed_command_not_a_traceback(tmp_path: Path) -> None:
@@ -1304,7 +1480,7 @@ def test_rerun_after_a_failed_push_resumes_without_a_second_replacement(tmp_path
     fake.calls.clear()
     execute_release_plan(resumed, runner=fake)
     assert _mutations(fake) == [
-        ["git", "push", "origin", f"{fake.created_objects[0]}:refs/tags/{TAG}"],
+        [*PUSH, f"{fake.created_objects[0]}:refs/tags/{TAG}"],
         RELEASE,
     ]
 
@@ -1335,7 +1511,7 @@ def test_tag_failure_reports_no_push_and_no_configuration_change(tmp_path: Path)
         execute_release_plan(plan, runner=fake)
     assert held.value.code is HoldCode.TAG_FAILED
     assert PRIVATE not in str(held.value)
-    assert not any(call[:2] == ["git", "push"] for call in fake.calls)
+    assert not any("push" in call[:5] for call in fake.calls)
 
 
 # ------------------------------------------------------------------------- CLI
