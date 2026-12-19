@@ -1167,3 +1167,103 @@ def test_unsafe_adjacent_file_refused_before_writable_open(tmp_path: Path) -> No
     with pytest.raises(LedgerError):
         Ledger.open(base, root, now=NOW)
     assert unsafe.read_text(encoding="utf-8") == "not a journal"
+
+
+def test_wait_receipt_attempt_identity_and_replay(tmp_path: Path, monkeypatch) -> None:
+    root, head = make_repo(tmp_path, ["true"])
+    monkeypatch.chdir(root)
+    ledger = tmp_path / "ledger"
+    common = ["--ledger-dir", str(ledger), "--json"]
+    wait = [
+        "event",
+        "wait-receipt",
+        "--repo",
+        R,
+        "--task",
+        "21",
+        "--worker",
+        "opencode",
+        "--base",
+        H1,
+        "--head",
+        head,
+        "--timeout",
+        "0",
+        *common,
+    ]
+
+    def observe(run_id: str, *extra: str):
+        return cli.invoke(app, [*wait, "--run-id", run_id, *extra])
+
+    def publish(path: Path):
+        return cli.invoke(
+            app,
+            ["event", "run-once", "--source", "worker-receipts", "--receipt", str(path), *common],
+        )
+
+    assert observe("first").exit_code == 124
+    assert not ledger.exists()
+    legacy = receipt_file(tmp_path / "legacy.json", head=head, run_id="first")
+    assert publish(legacy).exit_code == 0
+    assert observe("first").exit_code == 124
+    first = receipt_file(
+        tmp_path / "first.json",
+        head=head,
+        base=H1,
+        run_id="first",
+        result="ready",
+        summary="fixture tests passed",
+        next_decision="Review CI",
+    )
+    second = receipt_file(
+        tmp_path / "second.json",
+        head=head,
+        base=H1,
+        run_id="second",
+        result="ready",
+        summary="other attempt",
+        next_decision="Review CI",
+    )
+    blocked = receipt_file(
+        tmp_path / "blocked.json",
+        head=head,
+        base=H1,
+        run_id="third",
+        result="blocked",
+        summary="missing dependency",
+        next_decision="Provide dependency",
+    )
+    for path in (first, second, blocked):
+        result = publish(path)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["events"]["new"] == 1
+    replay = publish(first)
+    assert replay.exit_code == 0 and json.loads(replay.output)["events"]["already_recorded"] == 1
+    notices = []
+    for run_id, state in (("first", "ready"), ("second", "ready"), ("third", "blocked")):
+        response = observe(run_id)
+        assert response.exit_code == 0, response.output
+        data = json.loads(response.output)
+        assert data["result"] == state and data["verification"] == "self_report"
+        assert data["actionable"] is False and data["delivery"] == "local"
+        assert data["receipt"]["run_id"] == run_id
+        notices.append(data["event_id"])
+    assert len(set(notices)) == 3
+    assert observe("first", "--base", H2).exit_code == 1
+    assert observe("first", "--head", H2).exit_code == 1
+    assert observe("missing").exit_code == 124
+    conflict = receipt_file(
+        tmp_path / "conflict.json",
+        head=head,
+        base=H1,
+        run_id="second",
+        result="blocked",
+        summary="contradiction",
+        next_decision="Reconcile",
+    )
+    assert publish(conflict).exit_code == 1
+    response = observe("second")
+    assert response.exit_code == 1 and json.loads(response.output)["result"] == "conflict"
+    assert observe("first").exit_code == 0
+    assert stat.S_IMODE(ledger_path(ledger, root).stat().st_mode) == 0o600
+    assert _git(root, "status", "--porcelain") == ""

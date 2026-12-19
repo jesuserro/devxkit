@@ -93,6 +93,40 @@ legacy evidence without `mode` is a full run by construction), `scope:
 and — only for runs requested with `--selective` — a `selection` object
 (see below). Additive fields keep schema version 1.
 
+## Generate, validate, deliver
+
+1. Run the project's generator once, review its output and commit the exact
+   tree to be delivered. Validation commands in the committed contract should
+   check that output and must avoid repeating generation or performing delivery.
+2. From the clean assigned worktree, execute the full validation once:
+
+   ```bash
+   devxkit ci run --expected-head "$(git rev-parse HEAD)" --json
+   ```
+
+   Record the returned `run_id`, HEAD, tree and config digest in the private
+   handoff (for example, in the worker notice summary). Retain its evidence
+   directory. A failed, incomplete, drifted, selective or composite run does
+   not qualify as a reusable full PASS.
+3. Immediately before a delivery decision, verify that named receipt without
+   re-running any validation commands:
+
+   ```bash
+   devxkit ci status --run-id "$RUN_ID" --json
+   ```
+
+   Require exit 0 and `verified_local_pass: true`. This rechecks the clean
+   worktree, exact expected/current/final HEAD and tree, committed config
+   digest, and the complete ordered successful step evidence. Parallel runs
+   additionally require the verified graph and cleanup. A changed HEAD,
+   including a metadata-only amend, requires new exact-HEAD full evidence for
+   this check. Use the same evidence directory if it was explicitly selected.
+   Repeated status queries execute no generator, test or delivery command.
+4. Review the diff and the required hosted checks using the existing delivery
+   gate (`devxkit delivery gate --pr N --json`) when applicable. The named local
+   receipt is private handoff context; authorized publication is a separate
+   step. Hosted evidence remains independently required.
+
 ## Selective runs (opt-in, fail-closed)
 
 Selective validation is **economy for local iteration**; it never weakens the

@@ -10,7 +10,9 @@ no scheduler; every invocation is explicit and terminates.
 from __future__ import annotations
 
 import re
+import sqlite3
 import subprocess
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -29,6 +31,7 @@ from .ledger import (
     checkpoint_key,
     default_ledger_base,
     ledger_path,
+    read_error,
     transaction,
 )
 from .models import (
@@ -439,6 +442,82 @@ def status(cwd: Path, ledger_base: Path | None, *, max_events: int) -> dict[str,
         }
     finally:
         ledger.close()
+
+
+def wait_receipt(
+    cwd: Path,
+    ledger_base: Path | None,
+    *,
+    repo: str,
+    task: int,
+    worker: str,
+    base: str,
+    run_id: str,
+    head: str | None,
+    timeout: int,
+) -> dict[str, Any]:
+    """Observe an explicit processed notice; no source polling or handler execution."""
+    root = git_root(cwd)
+    if root is None:
+        raise LedgerError(["not_inside_worktree: the event ledger is worktree-scoped"])
+    path = ledger_path(ledger_base or default_ledger_base(), root)
+    payload = {
+        "schema_version": EVENTS_SCHEMA_VERSION,
+        "kind": "worker_notice",
+        "repo": repo,
+        "task": task,
+        "worker": worker,
+        "base": base,
+        "run_id": run_id,
+        "expected_head": head,
+        "delivery": "local",
+        "verification": "self_report",
+        "actionable": False,
+    }
+    deadline = time.monotonic() + timeout
+    while True:
+        read_problem = None
+        if path.exists() or path.is_symlink():
+            try:
+                ledger = Ledger.open_existing(path, timeout=0)
+                try:
+                    rows = ledger.task_receipts(repo, worker, task, run_id)
+                except sqlite3.Error as error:
+                    raise read_error(error) from None
+                finally:
+                    ledger.close()
+            except LedgerError as error:
+                if not error.retryable:
+                    raise
+                read_problem = error
+                rows = []
+            if len(rows) > 1:
+                return {**payload, "result": "conflict"}
+            if rows:
+                row = rows[0]
+                evidence = row.evidence
+                if (
+                    evidence.get("base") != base
+                    or evidence.get("run_id") != run_id
+                    or (head is not None and evidence.get("head") != head)
+                    or row.state not in ("ready", "blocked")
+                ):
+                    return {**payload, "result": "mismatch"}
+                if row.status == "error":
+                    return {**payload, "result": "error", "problem": row.error}
+                if row.status == "processed":
+                    return {
+                        **payload,
+                        "result": row.state,
+                        "event_id": row.event_id,
+                        "receipt": evidence,
+                    }
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if read_problem is not None:
+                raise read_problem
+            return {**payload, "result": "timeout"}
+        time.sleep(min(1.0, remaining))
 
 
 # ------------------------------------------------------------------ payloads
