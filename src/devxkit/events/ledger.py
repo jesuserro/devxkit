@@ -64,9 +64,18 @@ CREATE TABLE IF NOT EXISTS meta (
 class LedgerError(RuntimeError):
     """The ledger is unsafe, unreadable, missing or incompatible; nothing was written."""
 
-    def __init__(self, reasons: list[str]) -> None:
+    def __init__(self, reasons: list[str], *, retryable: bool = False) -> None:
         super().__init__("; ".join(reasons))
         self.reasons = reasons
+        self.retryable = retryable
+
+
+def read_error(error: sqlite3.Error) -> LedgerError:
+    """Transient SQLite writer contention can be retried by a bounded observer."""
+    code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+    return LedgerError(
+        [f"ledger_error: {error}"], retryable=code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    )
 
 
 @contextlib.contextmanager
@@ -133,25 +142,31 @@ def _audit_private_files(directory: Path) -> None:
         _require_private_file(entry, entry.name)
 
 
-def verify_schema_or_refuse(path: Path) -> None:
+def verify_schema_or_refuse(path: Path, *, timeout: float = 30.0) -> None:
     """Read the meta schema version before any ledger connection is trusted."""
     try:
-        probe = sqlite3.connect(
-            f"{path.absolute().as_uri()}?mode=ro", timeout=30.0, isolation_level=None, uri=True
-        )
-        tables = {
-            str(row[0])
-            for row in probe.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        }
-        version: str | None = None
-        if "meta" in tables:
-            row = probe.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-            version = str(row[0]) if row else None
-        probe.close()
+        with contextlib.closing(
+            sqlite3.connect(
+                f"{path.absolute().as_uri()}?mode=ro",
+                timeout=timeout,
+                isolation_level=None,
+                uri=True,
+            )
+        ) as probe:
+            tables = {
+                str(row[0])
+                for row in probe.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            version: str | None = None
+            if "meta" in tables:
+                row = probe.execute(
+                    "SELECT value FROM meta WHERE key = 'schema_version'"
+                ).fetchone()
+                version = str(row[0]) if row else None
     except sqlite3.Error as error:
-        raise LedgerError([f"ledger_error: {error}"]) from None
+        raise read_error(error) from None
     if not {"events", "checkpoints", "meta"} <= tables:
-        raise LedgerError(["ledger_error: unrecognized ledger schema"])
+        raise LedgerError(["ledger_error: unrecognized ledger schema"], retryable=True)
     if version != str(LEDGER_SCHEMA_VERSION):
         raise LedgerError(
             [
@@ -159,7 +174,8 @@ def verify_schema_or_refuse(path: Path) -> None:
                 f"{version or 'unknown'} is not the current {LEDGER_SCHEMA_VERSION}; "
                 "this ledger predates the current schema and is not migrated "
                 "(remove it or choose a fresh --ledger-dir)"
-            ]
+            ],
+            retryable=version is None,
         )
 
 
@@ -223,7 +239,7 @@ class Ledger:
         return cls(path, conn, created)
 
     @classmethod
-    def open_existing(cls, path: Path) -> Ledger:
+    def open_existing(cls, path: Path, *, timeout: float = 30.0) -> Ledger:
         """Open an existing ledger read-only; refuse missing or unsafe files."""
         if not path.is_file():
             raise LedgerError(["no event ledger for this worktree"])
@@ -232,14 +248,17 @@ class Ledger:
         _require_private_file(path, "ledger.db")
         _require_private_dir(path.parent)
         _audit_private_files(path.parent)
-        verify_schema_or_refuse(path)
+        verify_schema_or_refuse(path, timeout=timeout)
         try:
             conn = sqlite3.connect(
-                f"{path.absolute().as_uri()}?mode=ro", timeout=30.0, isolation_level=None, uri=True
+                f"{path.absolute().as_uri()}?mode=ro",
+                timeout=timeout,
+                isolation_level=None,
+                uri=True,
             )
             conn.execute("PRAGMA query_only=ON")
         except sqlite3.Error as error:
-            raise LedgerError([f"ledger_error: {error}"]) from None
+            raise read_error(error) from None
         return cls(path, conn, created=False)
 
     def close(self) -> None:
@@ -388,13 +407,25 @@ class Ledger:
             error=str(row[9]) if row[9] is not None else None,
         )
 
+    def task_receipts(self, repo: str, worker: str, task: int, run_id: str) -> list[EventRow]:
+        """Find at most two rows for this exact attempt, enough to detect conflict."""
+        prefix = f"{worker}#{task}@"
+        rows = self.conn.execute(
+            "SELECT event_id FROM events WHERE source = 'worker-receipts' AND repo = ? "
+            "AND substr(identity, 1, ?) = ? AND state IN ('ready', 'blocked') "
+            "AND json_extract(evidence, '$.run_id') = ? LIMIT 2",
+            (repo, len(prefix), prefix, run_id),
+        ).fetchall()
+        return [row for (event_id,) in rows if (row := self.event_row(event_id)) is not None]
+
     def processed_receipts(
         self, source: str, repo: str, limit: int = 1000
     ) -> list[tuple[str, str]]:
         """Bounded scan of processed ``(identity, state)`` pairs for one scope."""
         rows = self.conn.execute(
             "SELECT identity, state FROM events WHERE source = ? AND repo = ? "
-            "AND status = 'processed' ORDER BY processed_at DESC LIMIT ?",
+            "AND state IN ('pass', 'fail') AND status = 'processed' "
+            "ORDER BY processed_at DESC LIMIT ?",
             (source, repo, limit),
         ).fetchall()
         return [(str(row[0]), str(row[1])) for row in rows]

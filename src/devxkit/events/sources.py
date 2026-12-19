@@ -15,12 +15,12 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from devxkit.ci import recovery
 from devxkit.ci import runner as ci_runner
 from devxkit.tasks import github_source as gs
 from devxkit.tasks.graph import classify
@@ -46,7 +46,7 @@ STRING_CAP = 300
 
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 _WORKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_RECEIPT_RESULTS = ("pass", "fail")
+_RECEIPT_RESULTS = ("pass", "fail", "ready", "blocked")
 _CI_RESULTS = ("pass", "fail", "timeout", "drift", "cancelled")
 _GITHUB_CONCLUSIONS = (
     "success",
@@ -400,32 +400,12 @@ def local_ci_outcome(root: Path, evidence_base: Path | None) -> SourceOutcome:
         result.detail = _cap(f"run {run_id} does not describe the current worktree")
         return result
 
-    if ci_result == "pass":
-        if not ci_runner.verify_parallel_pass(ws, payload):
-            result.malformed += 1
-            return refuse("malformed_evidence", "unverified parallel validation receipt")
-        # Match the entire committed validation contract, not just a
-        # nonempty subset of successful step records.
-        if len(steps) != len(ws.steps):
-            result.malformed += 1
-            return refuse(
-                "malformed_evidence", "PASS does not cover the complete validation contract"
-            )
-        for recorded, planned in zip(steps, ws.steps, strict=True):
-            if (
-                not isinstance(recorded, dict)
-                or recorded.get("index") != planned.index
-                or recorded.get("command") != planned.command
-                or recorded.get("mode") != planned.mode
-                or recorded.get("status") != "pass"
-                or type(recorded.get("exit_code")) is not int
-                or recorded["exit_code"] != 0
-            ):
-                result.malformed += 1
-                return refuse(
-                    "malformed_evidence",
-                    f"run {run_id} claims PASS without exact step evidence",
-                )
+    if ci_result == "pass" and not ci_runner.verify_full_pass_steps(ws, payload):
+        result.malformed += 1
+        return refuse(
+            "malformed_evidence",
+            "PASS lacks exact step evidence for the complete validation contract",
+        )
 
     result.events.append(
         Event(
@@ -488,23 +468,10 @@ def worker_receipts_outcome(paths: list[Path]) -> SourceOutcome:
 def _parse_receipt(path: Path) -> Event | str:
     """Return an :class:`Event` or an explicit human-readable refusal reason."""
     try:
-        info = path.lstat()
-    except OSError as error:
-        return f"cannot read receipt: {error.strerror or type(error).__name__}"
-    if stat.S_ISLNK(info.st_mode):
-        return "receipt must be a regular file, not a symlink"
-    if not stat.S_ISREG(info.st_mode):
-        return "receipt must be a regular file"
-    if info.st_uid != os.getuid():
-        return "receipt must be owned by the current user"
-    if info.st_mode & 0o077:
-        return "receipt must be owner-only (no group/other access)"
-    if info.st_size > RECEIPT_MAX_BYTES:
-        return f"receipt exceeds {RECEIPT_MAX_BYTES} bytes"
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        return f"invalid receipt JSON: {type(error).__name__}"
+        data, _mode = recovery.read_file(path.absolute(), private=True, limit=RECEIPT_MAX_BYTES)
+        raw = json.loads(data.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, recovery.ProofUnavailable) as error:
+        return f"unsafe or invalid receipt: {type(error).__name__}"
     if not isinstance(raw, dict) or len(raw) > 32:
         return "receipt must be a JSON object with at most 32 fields"
     if raw.get("schema_version") != 1:
@@ -530,10 +497,23 @@ def _parse_receipt(path: Path) -> Event | str:
     run_id = raw.get("run_id")
     if not isinstance(run_id, str) or not run_id or len(run_id) > 100:
         return f"invalid run_id: {run_id!r}"
+    notice = {}
+    identity = f"{worker}#{task}@{head}"
+    if receipt_result in ("ready", "blocked"):
+        base = raw.get("base")
+        if not isinstance(base, str) or not _FULL_SHA.fullmatch(base):
+            return "base must be a full 40-hex SHA"
+        notice["base"] = base
+        identity = f"{identity}!{base}!{run_id}"
+        for key in ("summary", "next_decision"):
+            value = raw.get(key)
+            if not isinstance(value, str) or not value.strip() or len(value) > STRING_CAP:
+                return f"{key} must be a nonempty string of at most {STRING_CAP} characters"
+            notice[key] = value
     return Event(
         source=SOURCE_WORKER_RECEIPTS,
         repo=repo.lower(),
-        identity=f"{worker}#{task}@{head}",
+        identity=identity,
         state=receipt_result,
         title=_cap(f"{worker} task #{task} reported {receipt_result}", TITLE_CAP),
         evidence={
@@ -545,5 +525,6 @@ def _parse_receipt(path: Path) -> Event | str:
             "completed_at": completed_at,
             "run_id": _cap(run_id, 100),
             "receipt_path": _cap(str(path)),
+            **notice,
         },
     )

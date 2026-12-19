@@ -354,12 +354,28 @@ def status_command(
     # Legacy evidence (pre-v1.10) has no "mode" and is a full gate by construction.
     mode = payload.get("mode", "full")
     mode_recognized = mode in ("full", "selective") and payload.get("kind") == "local_ci_run"
+    ok = (
+        payload.get("schema_version") == runner.CI_SCHEMA_VERSION
+        and payload.get("state") == "complete"
+        and payload.get("result") == "pass"
+        and mode_recognized
+        and mode == "full"
+        and payload.get("expected_head") == ws.head
+        and payload.get("worktree") == str(ws.root)
+        and payload.get("final_head") == ws.head
+        and payload.get("final_tree") == ws.tree
+        and payload.get("config_sha256") == ws.config_sha256
+        and current
+        and not ws.blockers
+        and runner.verify_full_pass_steps(ws, payload)
+    )
     out = {
         "schema_version": runner.CI_SCHEMA_VERSION,
         "generator": f"{runner.CI_GENERATOR} status",
         "kind": "local_ci_status",
         "found": True,
         "matches_current_head": current,
+        "verified_local_pass": ok,
         "current_head": ws.head,
         "current_dirty": ws.dirty,
         "mode": mode,
@@ -371,24 +387,12 @@ def status_command(
         echo_json(out, sort_keys=True)
     else:
         typer.echo(render_report(payload), nl=False)
+        typer.echo(f"verified local PASS: {'yes' if ok else 'NO'}")
         typer.echo(f"matches current HEAD: {'yes' if current else 'NO'}")
         if mode == "composite":
             typer.echo("coverage is historical")
         if mode == "selective":
             typer.echo("mode: selective evidence is NOT a full-gate PASS")
-    ok = (
-        payload.get("schema_version") == runner.CI_SCHEMA_VERSION
-        and payload.get("state") == "complete"
-        and payload.get("result") == "pass"
-        and mode_recognized
-        and mode == "full"
-        and payload.get("final_head") == ws.head
-        and payload.get("final_tree") == ws.tree
-        and payload.get("config_sha256") == ws.config_sha256
-        and current
-        and not ws.blockers
-        and runner.verify_parallel_pass(ws, payload)
-    )
     if not ok:
         raise typer.Exit(code=1)
 

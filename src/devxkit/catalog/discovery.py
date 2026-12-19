@@ -51,6 +51,7 @@ COMMAND_EFFECTS = {
     "devxkit event poll": ("WRITES", "NETWORK"),
     "devxkit event run-once": ("WRITES", "NETWORK"),
     "devxkit event status": ("READ_ONLY",),
+    "devxkit event wait-receipt": ("READ_ONLY",),
     "devxkit ecosystem status": ("READ_ONLY", "EXECUTES", "NETWORK"),
     "devxkit dashboard build": ("WRITES", "EXECUTES", "NETWORK"),
     "devxkit route plan": ("READ_ONLY", "EXECUTES"),

@@ -737,6 +737,28 @@ def verify_parallel_pass(ws: Workspace, payload: dict[str, Any]) -> bool:
     )
 
 
+def verify_full_pass_steps(ws: Workspace, payload: dict[str, Any]) -> bool:
+    """Verify every recorded successful step against the committed contract."""
+    steps = payload.get("steps")
+    return (
+        isinstance(steps, list)
+        and bool(steps)
+        and len(steps) == len(ws.steps)
+        and all(
+            isinstance(recorded, dict)
+            and type(recorded.get("index")) is int
+            and recorded["index"] == planned.index
+            and recorded.get("command") == planned.command
+            and recorded.get("mode") == planned.mode
+            and recorded.get("status") == "pass"
+            and type(recorded.get("exit_code")) is int
+            and recorded["exit_code"] == 0
+            for recorded, planned in zip(steps, ws.steps, strict=True)
+        )
+        and verify_parallel_pass(ws, payload)
+    )
+
+
 def _run_parallel(
     ws: Workspace, graph: Graph, evidence_base: Path | None, timeout: float, guards: tuple[int, ...]
 ) -> RunReport:
@@ -1211,6 +1233,6 @@ def load_latest(
         payload = json.loads((repo_dir / chosen / "result.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, CiRefusal):
         return None, "evidence is unreadable or not private"
-    if not isinstance(payload, dict):
-        return None, "evidence is malformed"
+    if not isinstance(payload, dict) or payload.get("run_id") != chosen:
+        return None, "evidence is malformed or run identity mismatches"
     return payload, None

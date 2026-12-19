@@ -4,7 +4,8 @@
 exist in DevXKit and records durable, deduplicated events in a private
 owner-only SQLite ledger. It is deliberately **not** a generic event framework,
 message bus or daemon: there is no loop, no scheduler, no plugin registry and
-no shell handler. One invocation is one bounded pass that terminates.
+no shell handler. Poll and run-once are single bounded passes. A separate
+read-only wait can observe a processed worker notice for a bounded duration.
 
 Recorded events are **historical observations**, not live readiness: the
 ledger proves that a source reported a state at poll time, nothing more.
@@ -19,6 +20,7 @@ Pending and retrying are explicit statuses, never completion.
 |---------|--------|
 | `devxkit event poll [--repo OWNER/REPO]... [--source NAME]... [--receipt PATH]... [--branch NAME] [--max-runs N] [--max-issues N] [--max-dependency-calls N] [--timeout S] [--evidence-dir DIR] [--ledger-dir DIR] [--dry-run] [--json]` | Read every enabled source once and record new events. |
 | `devxkit event run-once` (same options) `[--max-events N] [--max-attempts N]` | Poll, then process pending events through the single built-in handler, one transaction per event. |
+| `devxkit event wait-receipt --repo OWNER/REPO --task N --worker NAME --base SHA --run-id ID [--head SHA] [--timeout S] [--ledger-dir DIR] [--json]` | Wait for a processed ready/blocked notice for one attempt. |
 | `devxkit event status [--ledger-dir DIR] [--max-events N] [--json]` | Read-only ledger snapshot: counts, checkpoints, recent events, explicit errors. |
 
 Exit codes: `0` complete, `1` a source read failed, a source reported an
@@ -36,7 +38,7 @@ Every source reads through a native interface DevXKit already owns:
 | `github-actions` | bounded single-page `gh api --method GET /repos/{repo}/actions/runs` | `run:{id}:{attempt}` | `completed:{conclusion}` |
 | `task-inventory` | the read-only task engine (`GET /issues`, native dependencies) | `issue:{number}` | readiness `ready` / `blocked` / `unknown` |
 | `local-ci` | exact local CI evidence (`devxkit ci`), verified against the current worktree | `run:{run_id}` | `pass` / `fail` / `timeout` / `drift` |
-| `worker-receipts` | explicit `--receipt` JSON files (owner-only, max 5, 64 KiB) | `{worker}#{task}@{head}` | `pass` / `fail` |
+| `worker-receipts` | explicit `--receipt` JSON files (owner-only, max 5, 64 KiB) | `{worker}#{task}@{head}` (legacy), plus `!{base}!{run_id}` for notices | `pass` / `fail` / `ready` / `blocked` |
 
 Completion is only ever explicit:
 
@@ -65,6 +67,66 @@ Completion is only ever explicit:
   (current uid, no group/other access, no symlink following). Anything else is
   a `malformed_receipt` problem. Receipts are the only worker completion
   signal; nothing is inferred from agent logs or process status.
+
+## Local worker handoff
+
+The Director chooses a positive task number and a unique `run_id` for each
+assignment (including retries), along with repository, worker and assigned
+base SHA. The worker writes a private JSON receipt outside the checkout with
+mode `0600`, preferably atomically, then publishes it to the existing ledger
+from the assigned worktree. Example receipt (synthetic identities):
+
+```json
+{
+  "schema_version": 1,
+  "repo": "owner/repo",
+  "task": 21,
+  "worker": "codex",
+  "run_id": "assignment-21-attempt-1",
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "result": "ready",
+  "completed_at": "2026-12-19T23:30:00Z",
+  "summary": "Focused tests passed; local CI run ID or artifact reference here",
+  "next_decision": "Review exact HEAD and decide whether to publish"
+}
+```
+
+Use `blocked` with the exact current HEAD, blocker in `summary` and requested
+human decision in `next_decision`. Both fields are required nonempty strings
+of at most 300 characters; keep them free of credentials and raw log content.
+The worker publishes with the existing command:
+
+```bash
+devxkit event run-once --source worker-receipts --receipt "$RECEIPT" --json
+```
+
+The Director can start this command before the worker publishes, from the same
+worktree and account (and with the same `--ledger-dir` if overridden):
+
+```bash
+devxkit event wait-receipt --repo owner/repo --task 21 --worker codex \
+  --base aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  --run-id assignment-21-attempt-1 --timeout 120 --json
+```
+
+If the final HEAD is already known, add `--head <full-sha>`. The notice carries
+both commits, worker identity, outcome, evidence summary and next decision;
+review the reported HEAD against Git. A new attempt at the same HEAD has its own
+identity. Replaying a receipt for the same attempt retains the original event
+and evidence. Conflicting base, HEAD or result within one attempt yields a
+conflict; receipts for other attempts and legacy pass/fail records do not
+interfere with the wait. The wait reads only processed notices from the private
+ledger once per second, with a monotonic deadline (0–3600 seconds, default 60).
+`--timeout 0` observes once. Exit 0 means an explicit ready or blocked self-report
+is available, exit 1 means mismatch/conflict/error, exit 2 means refusal, exit
+124 means no processed notice by the deadline. The JSON `result` distinguishes
+ready from blocked. Timeout leaves the task outcome unknown.
+
+The notification is local JSON on stdout and is repeatably observable by event
+ID. No remote push, background process, terminal scraping, provider hook or
+execution of receipt contents is involved. Keep the output private. If the
+worker cannot publish, no notice is produced; investigate separately.
 
 ## Event identity and idempotency
 
@@ -127,13 +189,15 @@ writes the action with the exact source evidence into the ledger:
 | `local-ci cancelled` | `local_gate_cancelled` | no |
 | `worker-receipts pass` | `worker_reported` | no |
 | `worker-receipts fail` | `worker_failed` | no |
+| `worker-receipts ready` | `worker_ready_reported` | no |
+| `worker-receipts blocked` | `worker_blocked_reported` | no |
 
 "Actionable" means the record is a positive input for the Director's explicit
 review — nothing is ever executed automatically. The handler never merges,
 pushes, comments, launches a process, edits GitHub or starts anything else.
 Worker receipts are deliberately non-actionable: verifying a worker's claim
 (exact-head CI review, worktree inspection, task reconciliation) is a separate
-Director step. A receipt that contradicts a processed one — a different head
+Director step. A legacy receipt that contradicts a processed legacy one — a different head
 for the same task, or the same head with a different reported result — is
 parked as an explicit `head_conflict` / `result_conflict` error for
 reconciliation instead of being recorded as a second outcome. An incomplete
@@ -173,8 +237,8 @@ The Director still reviews exact-head CI before integration
   (`repo-key`); it is not tamper-proof against the same uid.
 - The worker-receipt conflict scan is bounded to the most recent 1000
   processed receipts per repository.
-- No subscription, webhook, cron or follow-up polling exists in v1.5; every
-  pass is invoked explicitly by a human or authorized command.
+- No subscription, webhook or cron exists. Each bounded wait or poll is invoked
+  explicitly by a human or authorized command.
 - Receipt files are accepted only from the current user with owner-only
   permissions; a receipt written by another uid or a world-readable file is
   refused, which also means receipts must be produced by the same account

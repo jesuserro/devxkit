@@ -308,6 +308,55 @@ def status_command(
         raise typer.Exit(code=1)
 
 
+@app.command(name="wait-receipt")
+def wait_receipt_command(
+    repo: Annotated[str, typer.Option("--repo")],
+    task: Annotated[int, typer.Option("--task", min=1)],
+    worker: Annotated[str, typer.Option("--worker")],
+    base: Annotated[str, typer.Option("--base", help="Assigned full base SHA.")],
+    run_id: Annotated[str, typer.Option("--run-id")],
+    head: Annotated[
+        str | None, typer.Option("--head", help="Expected final full SHA, if known.")
+    ] = None,
+    timeout: Annotated[int, typer.Option("--timeout", min=0, max=3600)] = 60,
+    ledger_dir: LedgerOption = None,
+    as_json: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Wait locally for a processed ready/blocked receipt, checking at most once per second.
+
+    Exit 0: explicit self-report (either result). Exit 1: mismatch/conflict/error.
+    Exit 124: no matching processed notice before the deadline. No network or writes.
+    """
+    if not 1 <= len(run_id) <= 100:
+        raise typer.BadParameter("run-id must contain 1 to 100 characters")
+    if not REPO_RE.fullmatch(repo) or not sources._WORKER_RE.fullmatch(worker):
+        raise typer.BadParameter("invalid repository or worker identity")
+    if not sources._FULL_SHA.fullmatch(base) or (
+        head is not None and not sources._FULL_SHA.fullmatch(head)
+    ):
+        raise typer.BadParameter("base and optional head must be full 40-hex SHAs")
+    try:
+        payload = runner.wait_receipt(
+            Path.cwd(),
+            ledger_dir,
+            repo=repo.lower(),
+            task=task,
+            worker=worker,
+            base=base,
+            run_id=run_id,
+            head=head,
+            timeout=timeout,
+        )
+    except LedgerError as error:
+        _refuse(error.reasons, as_json)
+        return
+    # The notice is structured even in text mode; the caller owns its output.
+    echo_json(payload, sort_keys=True)
+    result = payload["result"]
+    if result not in ("ready", "blocked"):
+        raise typer.Exit(124 if result == "timeout" else 1)
+
+
 # ----------------------------------------------------------------- rendering
 
 

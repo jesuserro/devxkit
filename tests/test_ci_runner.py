@@ -374,3 +374,46 @@ def test_hidden_contract_mutation_is_refused(tmp_path: Path, evidence: Path) -> 
     assert _git(root, "status", "--porcelain") == ""
     with pytest.raises(runner.CiRefusal, match="untrusted_config"):
         runner.run_ci(root, head, evidence_base=evidence)
+
+
+def test_named_pass_reuse_never_executes_steps_and_rejects_bad_evidence(
+    tmp_path: Path, evidence: Path, monkeypatch
+) -> None:
+    counter = tmp_path / "counter"
+    root, head = make_repo(tmp_path, [f"echo checked >> {counter}"])
+    monkeypatch.chdir(root)
+    run = cli.invoke(
+        app, ["ci", "run", "--expected-head", head, "--evidence-dir", str(evidence), "--json"]
+    )
+    assert run.exit_code == 0, run.output
+    receipt = json.loads(run.output)
+    args = [
+        "ci",
+        "status",
+        "--run-id",
+        receipt["run_id"],
+        "--evidence-dir",
+        str(evidence),
+        "--json",
+    ]
+    for _ in range(2):
+        status = cli.invoke(app, args)
+        assert status.exit_code == 0 and json.loads(status.output)["verified_local_pass"] is True
+    assert counter.read_text() == "checked\n"
+    path = Path(receipt["evidence_dir"]) / "result.json"
+    for change in (
+        {"expected_head": "a" * 40},
+        {"worktree": str(tmp_path)},
+        {"config_sha256": "bad"},
+        {"final_tree": "bad"},
+        {"steps": []},
+        {"steps": [{**receipt["steps"][0], "exit_code": 1}]},
+        {"result": "drift"},
+        {"run_id": "other"},
+    ):
+        path.write_text(json.dumps({**receipt, **change}))
+        assert cli.invoke(app, args).exit_code == 1
+    path.write_text(json.dumps(receipt))
+    _git(root, "commit", "--allow-empty", "-m", "stale")
+    assert cli.invoke(app, args).exit_code == 1
+    assert counter.read_text() == "checked\n"

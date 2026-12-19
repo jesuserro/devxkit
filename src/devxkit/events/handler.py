@@ -46,6 +46,8 @@ _ACTIONS: dict[tuple[str, str], str] = {
     (SOURCE_LOCAL_CI, "cancelled"): "local_gate_cancelled",
     (SOURCE_WORKER_RECEIPTS, "pass"): "worker_reported",
     (SOURCE_WORKER_RECEIPTS, "fail"): "worker_failed",
+    (SOURCE_WORKER_RECEIPTS, "ready"): "worker_ready_reported",
+    (SOURCE_WORKER_RECEIPTS, "blocked"): "worker_blocked_reported",
 }
 
 # Actions that signal a positive next step for the Director's review. Worker
@@ -90,6 +92,18 @@ def _check_receipt_conflict(ledger: ledger_module.Ledger, row: EventRow) -> None
     charset, so parsing is deterministic. The scan is bounded to the most
     recent processed receipts for the same repository.
     """
+    if row.state in ("ready", "blocked"):
+        evidence = row.evidence
+        if (
+            len(
+                ledger.task_receipts(
+                    row.repo, evidence["worker"], evidence["task"], evidence["run_id"]
+                )
+            )
+            > 1
+        ):
+            raise HandlerConflict("attempt_conflict: contradictory receipts for this run_id")
+        return
     try:
         worker, rest = row.identity.split("#", 1)
         task, head = rest.split("@", 1)
