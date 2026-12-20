@@ -130,6 +130,22 @@ background process, terminal scraping, provider hook or
 execution of receipt contents is involved. Keep the output private. If the
 worker cannot publish, no notice is produced; investigate separately.
 
+### Interrupted-worker handoff
+
+When a worker stops mid-task, the Director first confirms the prior writer has
+stopped, then hands the worktree to exactly one successor, who becomes the sole
+writer and validator. The handoff note records:
+
+- assigned task, attempt `run_id` and repository;
+- branch and worktree path;
+- exact last commit SHA and any dirty paths;
+- exact check references (local CI run ID, artifact or hosted run) only where
+  they still apply to that commit;
+- next step or blocker.
+
+The successor issues its own receipt with a new `run_id` and reruns only the
+checks that no longer apply; earlier receipts are not proof for the new HEAD.
+
 ## Event identity and idempotency
 
 The event ID is `sha256(source | repo | identity | state)[:32]` — a pure
