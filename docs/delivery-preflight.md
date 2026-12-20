@@ -46,3 +46,73 @@ validation and CI to `delivery status` and `delivery gate`, and release
 readiness to `release plan`. Git identity and workstation configuration remain
 operator-owned. The command performs no push, fetch, identity repair or config
 write.
+
+## Focused pre-push review for fixed artifacts and protected paths
+
+Use this checklist when a task changes a pinned dependency, its download URL,
+checksum, filename, build input, lockfile or a protected/historical path.
+Run it in the assigned checkout before handing the commit to the publisher.
+
+1. Establish the exact base and proposed HEAD, inspect the entire change and
+   any uncommitted inputs, and read the project's validation contract.
+
+   ```bash
+   devxkit agent preflight --local-only --json
+   devxkit project doctor --json
+   devxkit delivery preflight --json
+   git rev-parse HEAD
+   git diff --name-status "$base_sha" HEAD  # set base_sha to the assigned full SHA
+   git diff --name-status HEAD
+   git ls-files --others --exclude-standard
+   ```
+
+2. Locate the project's existing path guards and tests using the changed
+   path and its previous name (including CI/build scripts and historical
+   fixtures). Run the specific path-contract test with the project's native
+   test runner. A frozen path can deliberately include a literal URL or pin;
+   even a same-version URL change can violate it. Preserve the contract or
+   obtain explicit authority to revise it. Do not silently rewrite history
+   or weaken a failing guard to make CI pass.
+3. Independently validate the exact artifact that the build would consume.
+   Determine the expected SHA-256 from the reviewed pin and trusted upstream
+   release evidence; confirm the exact artifact variant, URL and version.
+   Fetch only if authorized, into a disposable directory, using the same
+   resolver/URL and redirect behavior as the build. For an authorized public
+   HTTPS artifact, the following is an example of a bounded check (set
+   `artifact_url` and `expected_sha256` from the reviewed contract first).
+
+   ```bash
+   (
+     set -eu
+     : "${artifact_url:?set reviewed HTTPS URL}"
+     : "${expected_sha256:?set reviewed SHA-256}"
+     tmp=$(mktemp -d)
+     trap 'rm -rf -- "$tmp"' EXIT
+     curl --fail --silent --show-error --location --proto '=https' \
+       --proto-redir '=https' --max-time 120 --output "$tmp/artifact" "$artifact_url"
+     sha256sum "$tmp/artifact"
+     printf '%s  %s\n' "$expected_sha256" "$tmp/artifact" | sha256sum --check --strict
+   )
+   ```
+
+   If the build uses a different resolver, use its existing focused artifact
+   check instead. On a mismatch, discard the untrusted bytes, record expected
+   and observed hashes and investigate provenance with the publisher. Never
+   update the pin to the unexpected hash simply to pass CI. An authoritative
+   editor/publisher copy with the original hash can establish provenance,
+   but the project's selected retrieval path still needs verification.
+4. Run only the existing focused regression/build checks covering these
+   inputs, plus applicable project-local obligations. Record exact SHA,
+   paths, commands, exit codes, hash comparison, and unresolved checks.
+   Recheck affected inputs after edits; a successful path test cannot prove
+   artifact integrity and a matching hash cannot prove path compatibility.
+
+   ```bash
+   devxkit delivery status --json
+   ```
+
+   This is static local readiness evidence. Once publication is authorized
+   and a PR exists, the Director uses `devxkit delivery gate --pr N --json`
+   for the exact hosted head/base and later merge sentinel. Keep normal
+   required CI. The checklist does not execute project commands automatically
+   or require a duplicate exhaustive CI run.

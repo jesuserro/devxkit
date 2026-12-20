@@ -1,0 +1,96 @@
+---
+name: devxkit-playwright
+description: Run browser tests through the DevXKit Docker facade and diagnose compatible local Chromium fallback.
+scope: global
+devxkit_commands:
+  - devxkit playwright resolve
+  - devxkit playwright doctor
+  - devxkit playwright run
+---
+
+# Playwright browser checks
+
+Prefer the existing Docker facade for disposable, non-sensitive local test apps.
+Run from the intended project directory, with its test server already running.
+
+**Private apps and secrets:** the loopback bridge created by `run` listens on
+`0.0.0.0` for its lifetime. Other host interfaces can reach it. Use a compatible
+local Chromium for private apps (including authenticated internal websites)
+unless the operator has explicitly isolated the bridge and its network.
+Use synthetic data for Docker probes.
+
+```bash
+devxkit playwright resolve --url http://127.0.0.1:8000 --json
+devxkit playwright doctor --url http://127.0.0.1:8000 --probe-docker --json
+devxkit playwright run --url http://127.0.0.1:8000 -- node smoke.cjs
+```
+
+For a project with an existing Node Playwright dependency, match its exact
+Playwright version to the wrapper image tag. The official image supplies
+browsers and OS dependencies; the mounted project supplies the JS package.
+For example, `smoke.cjs` can contain:
+
+```js
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.goto(process.env.PLAYWRIGHT_BASE_URL);
+    if (await page.title() !== 'Synthetic smoke') throw new Error('Unexpected title');
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+```
+
+For a disposable synthetic server with no project JS dependency, inspect the
+image browser directory and invoke the installed binary itself. For the stock
+v1.60.0-noble image, this exact probe renders the page and checks its marker:
+
+```bash
+devxkit playwright run --url http://127.0.0.1:8000 -- sh -ec '/ms-playwright/chromium-1223/chrome-linux64/chrome --headless --no-sandbox --disable-dev-shm-usage --dump-dom "$PLAYWRIGHT_BASE_URL" > browser-dom.txt; grep -F "Synthetic smoke" browser-dom.txt'
+```
+
+Use a temporary project directory and a trusted synthetic page for this
+no-sandbox diagnostic.
+
+For a project using Playwright Test, invoke its installed CLI
+(`-- npx --no-install playwright test`) and configure
+`use.baseURL = process.env.PLAYWRIGHT_BASE_URL`. Relative page navigation
+then targets the rewritten URL. Avoid implicit package downloads.
+Use an already available matching image via `PLAYWRIGHT_DOCKER_IMAGE`.
+Inspect project/download mount overrides before running anything.
+
+`resolve` plans without opening a bridge. A loopback `doctor --probe-docker`
+returns WARN with a skipped container probe; `run` performs the real HTTP
+preflight and closes the bridge. HTTP fetch alone establishes reachability.
+The browser launch, navigation and assertion establish rendering.
+
+- Host failure: verify the app port and protocol before running.
+- Container failure: inspect Docker daemon, host alias, VPN and image; review
+  the diagnostic before retrying. Do not bypass isolation.
+- Missing module or executable: check the project package and image version
+  (the image alone may have no Node Playwright module).
+- Browser failures after reachability: inspect launch dependencies, browser
+  version, test output and application assertions.
+
+## Compatible local fallback
+
+Use the original loopback URL as `PLAYWRIGHT_BASE_URL`, with no bridge.
+Inspect existing project `node_modules/playwright-core/browsers.json` or
+explicitly known package locations (for example
+`~/.npm/_npx/*/node_modules/playwright-core/browsers.json`). Compare Chromium
+and chromium-headless-shell revisions to the directories under
+`${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}` (or package-local
+`.local-browsers` when the variable is 0). For Python use the installed
+package's driver/package/browsers.json. Match both package and browser revision;
+do not select an arbitrary newest cache directory.
+
+Check the selected executable's shared libraries with `ldd` on Linux and
+perform a real headless navigation using that package. If the project has no
+compatible package/browser pair, report the gap. A known compatible package
+may be addressed directly from a test script by its existing absolute path.
+Keep any necessary library path adjustment scoped to the individual invocation.
+Never scan the filesystem root, install browsers/packages, or change global
+LD_LIBRARY_PATH to recover. Workstation provisioning belongs to the operator.

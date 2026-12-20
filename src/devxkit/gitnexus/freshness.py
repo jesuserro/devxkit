@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 from collections.abc import Callable, Sequence
@@ -55,6 +56,23 @@ class GitNexusFreshnessReport:
     working_tree_dirty: bool | None
     indexed_at: str | None
     root: str
+    linked_worktree: bool | None = None
+    repo_path_matches: bool | None = None
+
+    @property
+    def evidence_scope(self) -> str:
+        if (
+            self.repo_path_matches is not True
+            or self.linked_worktree is None
+            or not self.last_commit
+            or not self.head
+            or self.working_tree_dirty is None
+            or self.index_state == "UNKNOWN"
+        ):
+            return "unverified"
+        if self.linked_worktree or self.index_state != "CURRENT":
+            return "baseline_only"
+        return "checkout_freshness"
 
 
 def classify_gitnexus_freshness(
@@ -122,7 +140,19 @@ def build_gitnexus_freshness(
     head = _git_stdout(["rev-parse", "HEAD"], resolved, git_run=git_run)
     current_branch = _git_stdout(["branch", "--show-current"], resolved, git_run=git_run)
     dirty = _git_working_tree_dirty(resolved, git_run=git_run)
+    dirs = _git_stdout(
+        ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+        resolved,
+        git_run=git_run,
+    )
+    linked = None
+    if dirs:
+        paths = dirs.splitlines()
+        if len(paths) == 2 and all(Path(path).is_absolute() for path in paths):
+            with contextlib.suppress(OSError, RuntimeError, ValueError):
+                linked = Path(paths[0]).resolve() != Path(paths[1]).resolve()
 
+    repo_path_matches: bool | None = None
     last_commit: str | None = None
     meta_branch: str | None = None
     indexed_at: str | None = None
@@ -153,6 +183,7 @@ def build_gitnexus_freshness(
                 working_tree_dirty=dirty,
                 indexed_at=None,
                 root=str(resolved),
+                linked_worktree=linked,
             )
         if not isinstance(payload, dict):
             return GitNexusFreshnessReport(
@@ -167,7 +198,12 @@ def build_gitnexus_freshness(
                 working_tree_dirty=dirty,
                 indexed_at=None,
                 root=str(resolved),
+                linked_worktree=linked,
             )
+        raw_repo_path = payload.get("repoPath")
+        if isinstance(raw_repo_path, str) and Path(raw_repo_path).is_absolute():
+            with contextlib.suppress(OSError, RuntimeError, ValueError):
+                repo_path_matches = Path(raw_repo_path).resolve() == resolved
         raw_commit = payload.get("lastCommit")
         last_commit = raw_commit if isinstance(raw_commit, str) else None
         raw_branch = payload.get("branch")
@@ -195,6 +231,8 @@ def build_gitnexus_freshness(
         working_tree_dirty=dirty,
         indexed_at=indexed_at,
         root=str(resolved),
+        linked_worktree=linked,
+        repo_path_matches=repo_path_matches,
     )
 
 
@@ -202,6 +240,9 @@ def freshness_for_inventory(report: GitNexusFreshnessReport) -> dict[str, Any]:
     """Shape consumed by ``devxkit agent inventory`` gitnexus section."""
     return {
         "index_state": report.index_state,
+        "linked_worktree": report.linked_worktree,
+        "repo_path_matches": report.repo_path_matches,
+        "evidence_scope": report.evidence_scope,
         "reason": report.reason_detail,
         "reason_code": report.reason_code,
         "meta_path": report.meta_path,
@@ -224,6 +265,9 @@ def freshness_status_payload(report: GitNexusFreshnessReport) -> dict[str, Any]:
         "generator": STATUS_GENERATOR,
         "root": report.root,
         "status": report.index_state,
+        "linked_worktree": report.linked_worktree,
+        "repo_path_matches": report.repo_path_matches,
+        "evidence_scope": report.evidence_scope,
         "reason": report.reason_code,
         "reason_detail": report.reason_detail,
         "head": report.head,
@@ -259,9 +303,17 @@ def render_gitnexus_status(report: GitNexusFreshnessReport) -> str:
         f"Indexed HEAD  {_short(report.last_commit)}",
         f"Indexed branch {report.meta_branch or '-'}",
         f"Working tree  {wt}",
+        f"Linked worktree {report.linked_worktree}",
+        f"Index repoPath matches {report.repo_path_matches}",
+        f"Evidence scope  {report.evidence_scope}",
         "",
         "Reason:",
         f"  {report.reason_detail}",
+        *(
+            ["  Linked worktree: use the canonical inventory index as baseline only."]
+            if report.linked_worktree
+            else []
+        ),
         "",
         "Refresh:",
         "  requires explicit human authorization (status never analyzes)",

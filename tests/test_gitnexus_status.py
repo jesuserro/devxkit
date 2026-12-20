@@ -22,9 +22,15 @@ from devxkit.main import app
 runner = CliRunner()
 
 
-def _fake_git(*, head: str = "abc", branch: str = "main", dirty: bool = False):
+def _fake_git(
+    *, head: str = "abc", branch: str = "main", dirty: bool = False, linked: bool = False
+):
     def _run(argv, cwd=None, check=False, capture_output=True, text=True):
-        del cwd, check, capture_output, text
+        del check, capture_output, text
+        if argv[1:] == ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]:
+            common = Path(cwd) / ".git"
+            git_dir = common / "worktrees/task" if linked else common
+            return SimpleNamespace(returncode=0, stdout=f"{git_dir}\n{common}\n", stderr="")
         if argv[:2] == ["git", "rev-parse"] and argv[2] == "HEAD":
             return SimpleNamespace(returncode=0, stdout=head + "\n", stderr="")
         if argv[:3] == ["git", "branch", "--show-current"]:
@@ -44,6 +50,7 @@ def _write_meta(root: Path, *, last_commit: str = "abc", branch: str = "main") -
         json.dumps(
             {
                 "lastCommit": last_commit,
+                "repoPath": str(root),
                 "branch": branch,
                 "indexedAt": "2026-01-01T00:00:00Z",
             }
@@ -199,3 +206,59 @@ def test_classify_reason_codes() -> None:
         working_tree_dirty=True,
     )
     assert code == "working_tree_dirty"
+
+
+def test_linked_worktree_metadata_is_baseline_only(tmp_path: Path) -> None:
+    # A linked checkout can contain copied commit-current metadata.
+    (tmp_path / ".git").write_text("gitdir: /synthetic/worktrees/task\n")
+    _write_meta(tmp_path)
+    report = build_gitnexus_freshness(tmp_path, git_run=_fake_git(linked=True))
+    assert report.index_state == "CURRENT"
+    payload = freshness_status_payload(report)
+    assert payload["linked_worktree"] is True
+    assert payload["evidence_scope"] == "baseline_only"
+    assert freshness_for_inventory(report)["evidence_scope"] == "baseline_only"
+    assert "baseline only" in render_gitnexus_status(report)
+
+
+def test_primary_checkout_evidence_scope(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    assert build_gitnexus_freshness(tmp_path, git_run=_fake_git()).evidence_scope == "unverified"
+    _write_meta(tmp_path)
+    assert (
+        build_gitnexus_freshness(tmp_path, git_run=_fake_git()).evidence_scope
+        == "checkout_freshness"
+    )
+    assert (
+        build_gitnexus_freshness(tmp_path, git_run=_fake_git(head="new")).evidence_scope
+        == "baseline_only"
+    )
+    assert (
+        build_gitnexus_freshness(tmp_path, git_run=_fake_git(dirty=True)).evidence_scope
+        == "baseline_only"
+    )
+
+
+def test_git_file_with_equal_git_and_common_dirs_is_not_linked(tmp_path: Path) -> None:
+    (tmp_path / ".git").write_text("gitdir: /synthetic/separate-git-dir\n")
+    _write_meta(tmp_path)
+    report = build_gitnexus_freshness(tmp_path, git_run=_fake_git())
+    assert report.linked_worktree is False
+    assert report.evidence_scope == "checkout_freshness"
+
+
+def test_current_metadata_requires_matching_repo_path(tmp_path: Path) -> None:
+    _write_meta(tmp_path)
+    meta = tmp_path / ".gitnexus" / "meta.json"
+    payload = json.loads(meta.read_text())
+    payload["repoPath"] = str(tmp_path / "foreign")
+    meta.write_text(json.dumps(payload))
+    report = build_gitnexus_freshness(tmp_path, git_run=_fake_git())
+    assert report.index_state == "CURRENT"
+    assert report.repo_path_matches is False
+    assert report.evidence_scope == "unverified"
+    del payload["repoPath"]
+    meta.write_text(json.dumps(payload))
+    report = build_gitnexus_freshness(tmp_path, git_run=_fake_git())
+    assert report.repo_path_matches is None
+    assert report.evidence_scope == "unverified"

@@ -62,8 +62,8 @@ and each probe runs only when it can change the outcome:
 1. path exists, is a Git checkout, is not a linked worktree;
 2. an index exists (`NO_INDEX` otherwise; see below);
 3. metadata `repoPath` exists and resolves to the inventory path (copied or
-   foreign indexes fail closed; legacy read-only `status` does not judge
-   this);
+   foreign indexes fail closed; read-only `status` exposes the
+   provenance separately from its historical freshness classification);
 4. a named branch is checked out (detached HEAD is refused), equal to the
    inventory `branch` if set; working tree clean;
 5. HEAD equals the local `upstream` ref if set (no fetch);
@@ -127,3 +127,52 @@ authoritative.
 
 `devxkit gitnexus refresh-pending` (current repository, pending marker) uses the
 same per-index preflight and keeps the marker on BUSY/UNKNOWN/STALE_LOCK.
+
+## Agents in linked worktrees
+
+From the assigned worktree root, collect the checkout identity and the
+registered canonical index report separately:
+
+```bash
+devxkit agent preflight --local-only --json
+devxkit gitnexus status --json
+devxkit gitnexus status --repo devxkit --json
+```
+
+Use the actual inventory name. Compare the canonical entry's full
+`indexed_head` with the worker's full `head`, branch and dirty state.
+The inventory entry describes its own checkout, not the worker. Even a
+CURRENT main index may be behind a feature worktree. `linked_worktree` and
+`evidence_scope` in status expose local context: `checkout_freshness` describes
+a current primary checkout with matching metadata `repoPath`, `baseline_only`
+signals own-path indexed metadata with limited applicability, and
+`unverified` indicates foreign or missing `repoPath`, absent commit or
+incomplete checkout identity evidence. `repo_path_matches` is true, false or null. Linked status
+compares Git directory and common directory; a .git file alone is insufficient.
+A linked worktree's local metadata is at most baseline evidence, even if its
+commit matches; copied index provenance is not established by commit freshness alone.
+
+If MCP is unavailable, the canonical CLI can supply navigation hints using
+the explicitly registered repository alias (verify with `gitnexus list`):
+
+```bash
+gitnexus query --repo REGISTERED_ALIAS "search concept"
+gitnexus context --repo REGISTERED_ALIAS SYMBOL
+gitnexus impact --repo REGISTERED_ALIAS SYMBOL --direction upstream
+gitnexus detect-changes --repo REGISTERED_ALIAS --scope compare --base-ref BASE_SHA
+```
+
+The last command operates against the selected repository's Git/diff context.
+Do not treat its output as the linked worktree diff without verifying that
+context. A differing SHA, branch mismatch, dirty tree, missing metadata or
+incomplete graph is baseline/unverified evidence; never infer LOW risk.
+Use `git diff <assigned-base> HEAD`, `git diff HEAD`, `rg` in the actual worktree,
+and focused tests to establish actual callers, changed paths and behavior.
+
+The Director/operator may preview guarded refresh on the inventory's primary
+checkout with `devxkit gitnexus refresh --repo devxkit --dry-run --json`, then,
+with authority and after reviewing the guards, execute
+`devxkit gitnexus refresh --repo devxkit --json`. A linked worktree remains
+ineligible. Keep existing locks and index files in place; no copying,
+watchers or discovery scans. WorkstationKit owns binary provisioning and host
+launchers; its documentation may link here.
