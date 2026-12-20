@@ -125,16 +125,22 @@ is available, exit 1 means mismatch/conflict/error, exit 2 means refusal, exit
 ready from blocked. Timeout leaves the task outcome unknown.
 
 The notification is local JSON on stdout and is repeatably observable by event
-ID. Local stdout does not wake Dot when Dot is disconnected. No remote push,
-background process, terminal scraping, provider hook or
-execution of receipt contents is involved. Keep the output private. If the
+ID. Local stdout reports to an active wait; it does not wake a disconnected
+director. No remote push, background process, terminal scraping, provider hook
+or execution of receipt contents is involved. Keep the output private. If the
 worker cannot publish, no notice is produced; investigate separately.
+
+For a hosted PR, use a separate bounded wait on the existing required checks
+(e.g. `timeout 180 gh pr checks "$PR" --required --watch --interval 10`).
+Confirm the exact repository and PR head before and after the wait; inspect
+each required result. A timeout is pending, not failure or permission to rerun.
+The PR check wait is not a wake-up event for a disconnected director either.
 
 ### Interrupted-worker handoff
 
 When a worker stops mid-task, the Director first confirms the prior writer has
 stopped, then hands the worktree to exactly one successor, who becomes the sole
-writer and validator. The handoff note records:
+writer. The Director still validates the result. The handoff note records:
 
 - assigned task, attempt `run_id` and repository;
 - branch and worktree path;
@@ -143,8 +149,9 @@ writer and validator. The handoff note records:
   they still apply to that commit;
 - next step or blocker.
 
-The successor issues its own receipt with a new `run_id` and reruns only the
-checks that no longer apply; earlier receipts are not proof for the new HEAD.
+The successor issues its own receipt with a new `run_id` and runs the checks
+required for its changes. Reuse earlier evidence only when its scope and
+relevant inputs still match; a prior receipt is not proof for the new HEAD.
 
 ## Event identity and idempotency
 
