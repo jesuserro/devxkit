@@ -29,6 +29,23 @@ Current workflow for the public DevXKit release. Applies to a task authorized fo
    task branches/worktrees after checking ownership and cleanliness, and report
    evidence, limitations and residual work. Stop at the agreed checkpoint.
 
+## Resume hosted validation without the workstation
+
+An ordinary PR can be followed from any authenticated GitHub client. When the
+PR opens, record its number, exact head and base SHAs, and the applicable
+checks. If the hosted run is queued or in progress, schedule one delayed
+read-only check. A scheduled wake says when to look, not that CI passed.
+
+At that check, re-read the PR and the run for the recorded head. If the head or
+base changed, discard the old checkpoint; do not reuse its result. If the run
+is still pending, allow one more bounded check, then report HOLD rather than
+polling indefinitely. Confirm the result of every applicable job before
+reporting a hosted PASS. If run metadata is incomplete, inspect the GitHub
+Actions run and its PR association; ambiguity is still HOLD.
+
+This does not rerun CI, waive any local-only validation obligation, or authorize
+integration. It requires no local CLI, worker receipt, or new service.
+
 For tasks using [native Herdr observation](../herdr-native-observation.md),
 report placement, actual native Agents status, verified worker closure and
 task verdict separately. Record any explicitly approved headless fallback
