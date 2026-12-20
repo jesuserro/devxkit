@@ -52,6 +52,15 @@ before and after the worker runs.
 
 ## 4. Agent selection
 
+Choose the execution location before assigning a worker. For repository-visible
+work, use the authorized GitHub connection first for PRs, CI evidence, and
+small documentation changes whose review and required checks can be completed
+there. Use the connected workstation and the HEC flow when a task actually
+needs local-only inputs, an unpublished checkout, a private preview, or a
+required host-specific check. If the workstation is unavailable, continue only
+independent GitHub work and mark the host-dependent step pending. Do not copy
+local-only inputs to GitHub or start a second writer as a fallback.
+
 Choose by task difficulty and by what is **verified** available: installed CLI,
 logged in, subscription or plan known, quota evidence you actually have.
 Unknown quota is reported as unknown; do not infer it from process state, token
