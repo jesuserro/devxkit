@@ -54,9 +54,26 @@ The opt-in test uses two independent temporary project directories, no
 server. Each checks `resolve`, the loopback doctor's explicit skipped probe,
 the real `run` orchestration's Docker preflight, container-side Node fetch and
 bridge cleanup, then invokes the `run` CLI and checks its cleanup diagnostic.
-It tests HTTP and mount contracts, not browser rendering.
+Those cases test HTTP and mount contracts. A separate opt-in smoke launches
+the stock image Chromium binary against the synthetic server, asserts its
+rendered DOM marker and checks bridge cleanup.
 The regular runner regression separately verifies a real IPv6-only origin.
 
 Run the opt-in checks in the actual consumer environment to verify its Docker,
 wrapper, mount and networking configuration. Local unit tests use synthetic
 routing evidence; they do not establish live workstation acceptance.
+
+## Browser checks and private targets
+
+Load the packaged `devxkit-playwright` skill for an executable browser smoke
+example, version matching and a compatible existing local Chromium fallback.
+The Docker image provides browser binaries and OS dependencies; the project
+must supply a matching Playwright package. A Node fetch does not launch a
+browser. Use the injected URL in the actual browser test configuration.
+
+The loopback bridge exposes its listener on all host interfaces. Reserve
+Docker bridge tests for synthetic/non-sensitive targets unless the operator
+has explicitly isolated the network. For private or authenticated apps,
+prefer an existing compatible local Chromium with the original loopback
+URL. WorkstationKit supplies the wrapper; no extra wrapper or runtime
+installation is needed.

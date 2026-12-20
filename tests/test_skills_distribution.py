@@ -44,6 +44,7 @@ def test_export_uses_only_packaged_devxkit_owned_sources(
         "devxkit-cursor-cost-policy",
         "devxkit-director-flow",
         "devxkit-gitnexus-recovery",
+        "devxkit-playwright",
         "devxkit-pr-reporting",
         "devxkit-release",
         "devxkit-safe-stash",

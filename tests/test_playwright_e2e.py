@@ -156,3 +156,39 @@ def test_e2e_loopback_app_via_devxkit_playwright_facade(
     executed = cli.invoke(app, ["playwright", "run", "--url", local_url, "--", "node", "fetch.js"])
     assert executed.exit_code == 0, executed.output
     assert "loopback bridge cleaned up" in executed.stdout
+
+
+def test_e2e_browser_renders_synthetic_marker(
+    loopback_server: tuple[HTTPServer, int],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stock image includes Chromium even without a project JS dependency."""
+    _server, port = loopback_server
+    monkeypatch.chdir(tmp_path)
+    for variable in (
+        "PLAYWRIGHT_DOCKER_PROJECT",
+        "PLAYWRIGHT_DOCKER_DOWNLOADS",
+        "PLAYWRIGHT_DOCKER_EXTRA_ARGS",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("PLAYWRIGHT_DOCKER_IMAGE", "mcr.microsoft.com/playwright:v1.60.0-noble")
+    result = CliRunner().invoke(
+        app,
+        [
+            "playwright",
+            "run",
+            "--url",
+            f"http://127.0.0.1:{port}/",
+            "--",
+            "sh",
+            "-ec",
+            "/ms-playwright/chromium-1223/chrome-linux64/chrome "
+            "--headless --no-sandbox --disable-dev-shm-usage --dump-dom "
+            '"$PLAYWRIGHT_BASE_URL" > browser-dom.txt; '
+            "grep -F devxkit-playwright-e2e-ok browser-dom.txt",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert MARKER.decode() in (tmp_path / "browser-dom.txt").read_text()
+    assert "loopback bridge cleaned up" in result.stdout

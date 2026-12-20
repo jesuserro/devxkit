@@ -19,6 +19,12 @@ Details live in `references/` (load on demand):
 `checklists.md`, `case-study.md`, `continuity.md`, `herdr-observation.md`,
 `skill-lifecycle.md`.
 
+For browser checks, load `devxkit-playwright`. For linked-worktree index
+evidence, load `devxkit-gitnexus-recovery`.
+
+For fixed dependencies and protected paths, review the focused checklist in
+DXK `docs/delivery-preflight.md` before publishing.
+
 ## 1. Scope and authority
 
 Before anything starts, write down (and keep updated) what the user authorized:

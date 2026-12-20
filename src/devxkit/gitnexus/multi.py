@@ -107,6 +107,9 @@ class RepoResult:
             "branch": report.current_branch if report else None,
             "indexed_branch": report.meta_branch if report else None,
             "working_tree_dirty": report.working_tree_dirty if report else None,
+            "linked_worktree": report.linked_worktree if report else None,
+            "repo_path_matches": report.repo_path_matches if report else None,
+            "evidence_scope": report.evidence_scope if report else None,
             "indexed_at": report.indexed_at if report else None,
             "index": self.preflight.payload() if self.preflight else None,
             "duration_seconds": self.duration_seconds,
@@ -753,6 +756,11 @@ def render_status_all(payload: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
+            "Evidence scope: "
+            + ", ".join(
+                f"{repo['name']}={repo['evidence_scope'] or 'unverified'}"
+                for repo in payload["repos"]
+            ),
             "Summary: " + ", ".join(f"{k}={v}" for k, v in payload["summary"].items()),
             "Refresh: explicit only (devxkit gitnexus refresh --repo NAME | --all); "
             "status never analyzes.",

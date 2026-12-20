@@ -32,6 +32,9 @@ If the assigned worker is unavailable, misidentified, or hits a hard stop, pause
 and reconcile with the Director. `RUNNING` in a process table only means a
 process exists; it does not mean the worker is busy, idle, or safe to interrupt.
 
+For browser checks, load `devxkit-playwright`. For linked-worktree index
+evidence, load `devxkit-gitnexus-recovery`.
+
 ## Read-only preflight
 
 The public default supports portable direct work. With a personal Herdr-first
@@ -132,6 +135,12 @@ obligations. Run exhaustive local validation when explicitly requested or
 when a specific local obligation requires it. GitHub supplies the required
 hosted evidence. Follow the governing validation policy for every other
 repository.
+
+For fixed dependency or protected-path changes, use the focused checklist in
+DXK `docs/delivery-preflight.md` before handoff: run the existing frozen-path
+contract test and independently verify the exact artifact SHA-256 against the
+reviewed pin using the build retrieval path. Unexpected bytes are a blocker.
+Record both checks; retain required hosted CI.
 
 Record actual commands, exit codes, skips and unavailable dependencies. A missing
 tool or external service is unverified evidence, never a pass. Do not install or

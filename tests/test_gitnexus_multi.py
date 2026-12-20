@@ -309,6 +309,9 @@ def test_refusals_are_deterministic(tmp_path: Path) -> None:
 
     payload, code = refresh(tmp_path, calls)
 
+    wt = next(repo for repo in payload["repos"] if repo["name"] == "wt")
+    assert wt["linked_worktree"] is True
+    assert wt["evidence_scope"] == "baseline_only"
     assert outcomes(payload) == {
         "dirty": "REFUSED_DIRTY",
         "branch": "REFUSED_BRANCH",
@@ -470,6 +473,7 @@ def test_missing_or_wrong_repo_path_fails_closed_for_refresh_only(tmp_path: Path
     loaded = inv.load_inventory(source)
     status = multi.build_status_all(loaded, loaded.repos, generator="g", preflight=calls.preflight)
     assert [r["outcome"] for r in status["repos"]] == ["STALE_VS_HEAD", "CURRENT"]
+    assert [r["evidence_scope"] for r in status["repos"]] == ["unverified", "unverified"]
 
 
 def test_detached_head_is_refused(tmp_path: Path) -> None:
