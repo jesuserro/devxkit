@@ -101,8 +101,9 @@ The worker publishes with the existing command:
 devxkit event run-once --source worker-receipts --receipt "$RECEIPT" --json
 ```
 
-The Director can start this command before the worker publishes, from the same
-worktree and account (and with the same `--ledger-dir` if overridden):
+The Director can arm the native bounded wait before dispatching the worker,
+from the same worktree and account (and with the same `--ledger-dir` if
+overridden):
 
 ```bash
 devxkit event wait-receipt --repo owner/repo --task 21 --worker codex \
@@ -124,7 +125,8 @@ is available, exit 1 means mismatch/conflict/error, exit 2 means refusal, exit
 ready from blocked. Timeout leaves the task outcome unknown.
 
 The notification is local JSON on stdout and is repeatably observable by event
-ID. No remote push, background process, terminal scraping, provider hook or
+ID. Local stdout does not wake Dot when Dot is disconnected. No remote push,
+background process, terminal scraping, provider hook or
 execution of receipt contents is involved. Keep the output private. If the
 worker cannot publish, no notice is produced; investigate separately.
 
