@@ -46,6 +46,21 @@ Actions run and its PR association; ambiguity is still HOLD.
 This does not rerun CI, waive any local-only validation obligation, or authorize
 integration. It requires no local CLI, worker receipt, or new service.
 
+### Resume a local implementer handoff
+
+For a native Herdr worker, record the assigned worktree, base SHA, worker and
+attempt ID before stepping away. Have the worker leave a private receipt
+outside the checkout. At a bounded scheduled check, read the receipt from that
+worktree using the [worker handoff commands](../events.md#local-worker-handoff).
+The workstation must be reachable for this path; the hosted PR path above is
+independent.
+
+A ready receipt is a self-report, not permission to proceed. Verify the
+candidate HEAD and the actual deliverable independently before accepting the
+handoff. If the receipt has not arrived, check the existing worker before
+reassigning; do not start a duplicate. Scheduled checks may run early or late,
+so neither the wake time nor a quiet terminal proves completion.
+
 For tasks using [native Herdr observation](../herdr-native-observation.md),
 report placement, actual native Agents status, verified worker closure and
 task verdict separately. Record any explicitly approved headless fallback
