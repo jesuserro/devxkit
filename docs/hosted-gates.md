@@ -149,7 +149,11 @@ Fallback contexts are reported as `inferred` and always yield HOLD. The gate
 retains any readable native requirements alongside the declaration. An
 unconfigured sentinel uses `main-sentinel`. An explicit `--sentinel` supplies
 the check name for that invocation, and the declared app pin applies to
-the declared name.
+the declared name. For a consumer with a different sentinel, use its
+authoritative repository declaration; for example, if its integrated check
+is named `check`, use `devxkit delivery gate --pr N --sentinel check` when
+the declaration is unavailable locally. Verify the actual successful GitHub
+check at the merge SHA and retain the merge tree identity.
 
 `devxkit delivery status --ci --json` adds `ci.hosted` with current main
 policy, the live GitHub main SHA and sentinel evidence when that SHA equals

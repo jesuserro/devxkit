@@ -72,8 +72,13 @@ Completion is only ever explicit:
 
 The Director chooses a positive task number and a unique `run_id` for each
 assignment (including retries), along with repository, worker and assigned
-base SHA. The worker writes a private JSON receipt outside the checkout with
-mode `0600`, preferably atomically, then publishes it to the existing ledger
+base SHA. Allocate a unique private attempt directory (mode `0700`) outside
+the checkout. The worker writes a JSON receipt there atomically (same-directory
+temporary file with mode `0600`, fsync, rename). Keep detailed artifacts, check
+outputs and build environments in separate paths in that attempt directory;
+never reuse a previous attempt's output or build environment. Record the
+expected current HEAD for validation (pass `--expected-head SHA` to
+`devxkit ci run` when used) and verify it against Git before and after checks. Publish the receipt by absolute path to the existing ledger
 from the assigned worktree. Example receipt (synthetic identities):
 
 ```json
@@ -110,7 +115,9 @@ devxkit event wait-receipt --repo owner/repo --task 21 --worker codex \
   --run-id assignment-21-attempt-1 --timeout 120 --json
 ```
 
-If the final HEAD is already known, add `--head <full-sha>`. The notice carries
+Once the final HEAD is known, verify it in the assigned worktree and include
+`--head <full-sha>` when accepting or rereading the notice. If waiting before
+the final commit exists, resolve and verify the actual current HEAD on receipt. The notice carries
 both commits, worker identity, outcome, evidence summary and next decision;
 review the reported HEAD against Git. A new attempt at the same HEAD has its own
 identity. Replaying a receipt for the same attempt retains the original event
@@ -124,7 +131,10 @@ is available, exit 1 means mismatch/conflict/error, exit 2 means refusal, exit
 ready from blocked. Timeout leaves the task outcome unknown.
 
 The notification is local JSON on stdout and is repeatably observable by event
-ID. No remote push, background process, terminal scraping, provider hook or
+ID. A local wait does not wake a disconnected remote Director. Use bounded
+standby while connected, or an available authorized bounded scheduled check
+when disconnected. Record the attempt and inspect the same ledger on resume;
+a scheduled check or timeout alone proves no completion. No remote push, background process, terminal scraping, provider hook or
 execution of receipt contents is involved. Keep the output private. If the
 worker cannot publish, no notice is produced; investigate separately.
 

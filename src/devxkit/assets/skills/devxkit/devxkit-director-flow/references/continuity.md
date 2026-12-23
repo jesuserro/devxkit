@@ -23,7 +23,8 @@ inferred:
 - active process identity: `pid:starttime` (plus boot id) and its cwd, or
   `null` when no process is running
 - phase and the exact next gate (what evidence closes it)
-- reviewed HEAD (full SHA) and where the local-CI evidence lives
+- assigned base, reviewed HEAD (full SHAs), unique run ID, private attempt
+  directory, receipt path and separate completed check/artifact paths
 - pending tasks and their dependency order
 - last-updated timestamp
 
@@ -44,9 +45,19 @@ Re-read, in this order, and trust only what is re-proven:
    unreadable entry means **unknown → HOLD**.
 4. Exact-head local CI: `devxkit ci status` (evidence must name the current
    HEAD, tree and config) and, when authorized, hosted checks for that SHA.
-5. Event evidence: `devxkit event status` / `poll` for recorded CI, task and
-   worker-receipt observations. A worker receipt is a self-report: it is
-   evidence to verify, never a PASS and never proof the writer stopped.
+5. Event evidence: follow DXK `docs/events.md#local-worker-handoff`.
+   The worker writes the private atomic 0600 receipt in a unique attempt
+   directory outside the checkout and submits it with
+   `devxkit event run-once --source worker-receipts --receipt "$RECEIPT" --json`.
+   The Director uses `devxkit event wait-receipt --repo OWNER/REPO --task N
+   --worker NAME --base SHA --run-id ID --head SHA --timeout 120 --json`
+   in the same worktree and ledger, binding the known current HEAD (if still
+   unknown at start, verify it on receipt before acceptance). Keep richer
+   check outputs separate; use fresh build/output paths per attempt and bind
+   validation to expected current HEAD. A receipt is a self-report requiring
+   independent verification of Git, checks and writer closure. Local wait
+   returns local stdout; for a disconnected Director use an available
+   authorized bounded scheduled check, or resume from the checkpoint.
 
 Under the personal Herdr-first opt-in, re-verify the visible central terminal
 and actual native Agents status before resuming implementation. Record HOLD
