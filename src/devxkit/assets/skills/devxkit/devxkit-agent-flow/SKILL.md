@@ -175,7 +175,11 @@ create slice/closure state or start a bridge merely to validate.
 Return exact worktree, branch/detached HEAD, starting and current HEAD, changed
 paths, test evidence, limitations and suggested CI/publication gates. A dirty
 tree's diff is part of its identity: HEAD alone does not identify tested edits.
-Respect the assignment's stop point. If instructed to leave a diff, stop there;
+For a native receipt handoff, follow DXK `docs/events.md#local-worker-handoff`:
+use a unique attempt directory outside the checkout, an atomic owner-only
+receipt, and `devxkit event run-once --source worker-receipts --receipt
+"$RECEIPT" --json` from the assigned worktree. Keep check artifacts separate
+and bind them to the expected current HEAD. Respect the assignment's stop point. If instructed to leave a diff, stop there;
 do not commit, push or create a PR as a side effect of this recipe.
 
 For a committed full validation graph, preview `devxkit ci plan --parallel`

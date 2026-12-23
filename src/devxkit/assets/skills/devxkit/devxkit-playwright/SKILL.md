@@ -91,6 +91,14 @@ Check the selected executable's shared libraries with `ldd` on Linux and
 perform a real headless navigation using that package. If the project has no
 compatible package/browser pair, report the gap. A known compatible package
 may be addressed directly from a test script by its existing absolute path.
-Keep any necessary library path adjustment scoped to the individual invocation.
+If the compatible browser fails because inherited `LD_LIBRARY_PATH` selects
+incompatible libraries, compare the selected executable's `ldd` output with
+`env -u LD_LIBRARY_PATH ldd "$CHROMIUM"`. Only for a known compatible installed
+package/browser pair with that conflict, try the scoped invocation
+`env -u LD_LIBRARY_PATH PLAYWRIGHT_BASE_URL=http://127.0.0.1:8000 node smoke.mjs`.
+Use the project's existing package or its explicitly verified import path in
+`smoke.mjs`; launch Chromium, navigate to the synthetic loopback page, assert
+its expected title or DOM marker, and close the browser. Confirm real smoke
+success before using that invocation for the intended test.
 Never scan the filesystem root, install browsers/packages, or change global
 LD_LIBRARY_PATH to recover. Workstation provisioning belongs to the operator.

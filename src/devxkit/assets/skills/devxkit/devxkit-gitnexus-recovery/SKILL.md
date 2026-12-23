@@ -37,7 +37,10 @@ Typical recovery sequence (human):
 ```bash
 devxkit gitnexus mcp-status
 # Several MCP clients may legitimately share the registry; CWD is not index ownership
-devxkit gitnexus refresh-pending || devxkit gitnexus analyze
+# Only on the authorized canonical main checkout, with inventory guards
+devxkit gitnexus refresh --repo NAME --dry-run --json
+# After reviewing guards, explicitly authorize and execute refresh
+devxkit gitnexus refresh --repo NAME --json
 devxkit gitnexus status    # structured freshness cross-check
 ```
 
@@ -88,4 +91,7 @@ checkout for actual change evidence. See DXK `docs/gitnexus-operations.md`.
 The operator previews canonical refresh with
 `devxkit gitnexus refresh --repo NAME --dry-run --json`, reviews guards,
 then explicitly runs `devxkit gitnexus refresh --repo NAME --json` if authorized.
-Never refresh a linked worktree or copy/remove index files or locks.
+Refresh only the authorized canonical main checkout. A linked worktree has
+baseline-only evidence; stale or incomplete evidence means UNKNOWN for worker
+risk. Never refresh a linked worktree, start a watcher or copy/remove index
+files or locks.

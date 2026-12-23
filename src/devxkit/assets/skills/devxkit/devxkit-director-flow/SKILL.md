@@ -108,7 +108,12 @@ stop event or a log end is not proof of stopping or of success.
   commit and its sentinel CI. Merge creates a new integrated tree that no PR
   check evaluated: the post-merge sentinel verifies that exact tree, and it is
   a canary — never a second exhaustive gate and never a release gate.
-- Dependent tasks start from the merged main SHA, not from assumptions.
+- Use the consumer repository's declared sentinel check identity; an explicit
+  `--sentinel NAME` selects that check when needed. Preserve GitHub success,
+  exact merge SHA, tree SHA and sentinel evidence.
+- Under strict branch protection, assign dependent writers the exact merged
+  main SHA, even if the previous candidate tree is equivalent. This avoids
+  needless rebase-driven duplicate CI.
 
 ## 7. Release, cleanliness, truthful HOLD
 

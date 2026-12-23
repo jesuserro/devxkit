@@ -169,10 +169,10 @@ incomplete graph is baseline/unverified evidence; never infer LOW risk.
 Use `git diff <assigned-base> HEAD`, `git diff HEAD`, `rg` in the actual worktree,
 and focused tests to establish actual callers, changed paths and behavior.
 
-The Director/operator may preview guarded refresh on the inventory's primary
+The Director/operator may preview guarded refresh on the inventory's canonical main
 checkout with `devxkit gitnexus refresh --repo devxkit --dry-run --json`, then,
 with authority and after reviewing the guards, execute
 `devxkit gitnexus refresh --repo devxkit --json`. A linked worktree remains
-ineligible. Keep existing locks and index files in place; no copying,
+ineligible. Its stale or incomplete index evidence leaves worker risk UNKNOWN. Keep existing locks and index files in place; no copying,
 watchers or discovery scans. WorkstationKit owns binary provisioning and host
 launchers; its documentation may link here.

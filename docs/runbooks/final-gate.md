@@ -19,7 +19,12 @@ Current workflow for the public DevXKit release. Applies to a task authorized fo
    and status evidence to the exact PR head and base, and verifies the
    merged-tree sentinel at the exact merge commit. Inferred or ambiguous
    evidence yields HOLD (exit 1). PASS exits 0.
-4. Merge after green CI when authorized. Verify the exact merged main sentinel.
+4. Merge after green CI when authorized. Verify the exact merged main sentinel
+   using the repository-declared check name (see [consumer declarations](../hosted-gates.md#consumer-declarations-and-main-evidence)).
+   Preserve GitHub success, merge SHA, tree SHA and sentinel evidence. Under
+   strict branch protection, assign the next writer the exact merged main SHA,
+   even when the previous candidate has an equivalent tree. Starting from the
+   integrated base avoids a later rebase and duplicate CI.
 5. Publish the intended version/tag/release only when required. Recheck release
    identity and sync main; do not activate workstation tooling as a side effect.
    The release plan verifies the tag's tagger; a private tagger holds the
