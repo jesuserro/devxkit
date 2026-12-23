@@ -10,6 +10,7 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
+[DevXKit v1.22.3](v1.22.3.md) moves validation to uv 0.14.0, Ruff 0.17.8 and ty 1.5.0 and refreshes PyYAML and Typer.
 [DevXKit v1.22.2](v1.22.2.md) adds an explicit Claude status line quota snapshot and a provider quota matrix.
 [DevXKit v1.22.1](v1.22.1.md) clarifies portable delivery, worker handoff and browser recovery guidance.
 
