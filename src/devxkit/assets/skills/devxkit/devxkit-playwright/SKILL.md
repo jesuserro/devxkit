@@ -19,15 +19,46 @@ local Chromium for private apps (including authenticated internal websites)
 unless the operator has explicitly isolated the bridge and its network.
 Use synthetic data for Docker probes.
 
+## Select the browser path before running the bridge
+
+For a JavaScript browser test, first verify the package that the test imports
+inside the intended mounted project and compare its installed version with the
+exact official image tag. The official image supplies browsers and OS
+libraries; the mounted project supplies the JS package. Set `package` below
+to `@playwright/test` if that is what the test imports. Inspect mount and extra
+argument overrides first. This preflight uses the existing wrapper directly,
+without opening a bridge, and refuses image downloads.
+
+```bash
+# Run from the intended project; preserve explicit mount overrides.
+export PLAYWRIGHT_DOCKER_PROJECT="${PLAYWRIGHT_DOCKER_PROJECT:-$PWD}"
+export PLAYWRIGHT_DOCKER_IMAGE="${PLAYWRIGHT_DOCKER_IMAGE:-mcr.microsoft.com/playwright:v1.60.0-noble}"
+export PLAYWRIGHT_DOCKER_EXTRA_ARGS="${PLAYWRIGHT_DOCKER_EXTRA_ARGS:-} --pull=never"
+package=playwright
+playwright-docker node -e '
+  const [pkg, image] = process.argv.slice(1);
+  const resolved = require.resolve(pkg);
+  const version = require(pkg + "/package.json").version;
+  const tag = /^mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-(?:noble|jammy)$/.exec(image);
+  if (!tag || version !== tag[1]) throw new Error(`Package ${version} does not match ${image}`);
+  console.log(`${resolved}: ${version} matches ${image}`);
+' "$package" "$PLAYWRIGHT_DOCKER_IMAGE"
+```
+
+Proceed with the JS smoke only after this check exits zero. If resolution
+fails (`MODULE_NOT_FOUND`), the version differs, or the selected image is
+unavailable, use the existing compatible local fallback below or the synthetic
+browser-binary probe with an already available image. Do not start a bridge
+just to discover a missing module. Do not install packages or download browsers
+or images during this selection. Keep the same mount and image settings for
+`run`.
+
 ```bash
 devxkit playwright resolve --url http://127.0.0.1:8000 --json
 devxkit playwright doctor --url http://127.0.0.1:8000 --probe-docker --json
 devxkit playwright run --url http://127.0.0.1:8000 -- node smoke.cjs
 ```
 
-For a project with an existing Node Playwright dependency, match its exact
-Playwright version to the wrapper image tag. The official image supplies
-browsers and OS dependencies; the mounted project supplies the JS package.
 For example, `smoke.cjs` can contain:
 
 ```js
@@ -45,11 +76,11 @@ const { chromium } = require('playwright');
 ```
 
 For a disposable synthetic server with no project JS dependency, inspect the
-image browser directory and invoke the installed binary itself. For the stock
+image browser directory and invoke the installed binary itself. For the already available stock
 v1.60.0-noble image, this exact probe renders the page and checks its marker:
 
 ```bash
-devxkit playwright run --url http://127.0.0.1:8000 -- sh -ec '/ms-playwright/chromium-1223/chrome-linux64/chrome --headless --no-sandbox --disable-dev-shm-usage --dump-dom "$PLAYWRIGHT_BASE_URL" > browser-dom.txt; grep -F "Synthetic smoke" browser-dom.txt'
+PLAYWRIGHT_DOCKER_IMAGE=mcr.microsoft.com/playwright:v1.60.0-noble PLAYWRIGHT_DOCKER_EXTRA_ARGS="${PLAYWRIGHT_DOCKER_EXTRA_ARGS:-} --pull=never" devxkit playwright run --url http://127.0.0.1:8000 -- sh -ec '/ms-playwright/chromium-1223/chrome-linux64/chrome --headless --no-sandbox --disable-dev-shm-usage --dump-dom "$PLAYWRIGHT_BASE_URL" > browser-dom.txt; grep -F "Synthetic smoke" browser-dom.txt'
 ```
 
 Use a temporary project directory and a trusted synthetic page for this

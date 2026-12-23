@@ -603,7 +603,9 @@ def _classify(run: CheckRunSummary | None) -> tuple[SectionVerdict, str]:
         return "skipped", "conclusion skipped: a skipped check is not a pass"
     if run.status == "completed":
         return "unknown", f"conclusion {run.conclusion!r} is not a recognized verdict"
-    return "pending", f"status {run.status or 'unknown'}"
+    if run.status in {"queued", "in_progress", "waiting", "requested", "pending"}:
+        return "pending", f"status {run.status}"
+    return "unknown", f"unrecognized status {run.status!r}"
 
 
 def _evaluate_contexts(
@@ -823,7 +825,8 @@ def build_delivery_gate_report(
     Every fact is re-read on each invocation and nothing is persisted, so
     repeated or interrupted runs are safe and converge to the same verdict for
     the same remote state. ``wait`` polls read-only endpoints while required
-    checks are pending, bounded by ``max_attempts`` and ``interval_seconds``.
+    checks or the exact merged sentinel are pending, bounded by
+    ``max_attempts`` and ``interval_seconds``.
     """
     root = git_root(cwd)
     run = runner or _run
@@ -855,6 +858,11 @@ def build_delivery_gate_report(
     required: tuple[str, ...] = ()
     required_apps: dict[str, int] = {}
     identity_stable = False
+    initial_policy: RequiredEvidence | None = None
+    sentinel_evidence: SentinelEvidence | None = None
+    sentinel_identity: tuple[str, int | None, int | None, int | None] | None = None
+    integrated_verdict: SectionVerdict = "not_applicable"
+    integrated_detail = "not merged: the integrated tree does not exist yet"
     while True:
         if pr.base_branch and pr.base_oid:
             required_evidence = read_required_evidence(root, pr.base_branch, run=run)
@@ -864,7 +872,7 @@ def build_delivery_gate_report(
         statuses, statuses_state = _read_commit_statuses(run, root, pr.head)
         head_runs = checks + statuses
         head_sources = {"check_runs": checks_state, "commit_statuses": statuses_state}
-        _, head_overall = _evaluate_contexts(required, head_runs, required_apps)
+        context_verdicts, head_overall = _evaluate_contexts(required, head_runs, required_apps)
         identity_stable = False
         fresh, fresh_problem = _read_pr_identity(run, root, resolved)
         if fresh is None:
@@ -885,13 +893,72 @@ def build_delivery_gate_report(
             )
             break
         identity_stable = True
+        if pr.merged:
+            if initial_policy is None:
+                initial_policy = required_evidence
+            elif required_evidence != initial_policy:
+                reasons.append(
+                    "Native required-check policy changed during polling; re-run the gate"
+                )
+                identity_stable = False
+                break
+            if pr.merge_commit is None:
+                integrated_verdict = "unknown"
+                integrated_detail = "PR is merged but gh reported no valid merge commit SHA"
+            else:
+                sentinel_evidence = read_sentinel_evidence(
+                    root, pr.merge_commit, name=sentinel, run=run
+                )
+                sentinel_name = sentinel_evidence.name
+                integrated_verdict = sentinel_evidence.verdict
+                integrated_detail = sentinel_evidence.detail
+                candidate = next(
+                    (
+                        item
+                        for item in sentinel_evidence.runs
+                        if item.name == sentinel_name
+                        and (
+                            sentinel_evidence.app_id is None
+                            or item.app_id == sentinel_evidence.app_id
+                        )
+                    ),
+                    None,
+                )
+                current_identity = (
+                    sentinel_name,
+                    sentinel_evidence.app_id,
+                    candidate.app_id if candidate else None,
+                    candidate.record_id if candidate else None,
+                )
+                if (
+                    integrated_verdict in {"pass", "pending"}
+                    and sentinel_identity is not None
+                    and current_identity != sentinel_identity
+                ):
+                    integrated_verdict = "unknown"
+                    integrated_detail = (
+                        "Sentinel check identity changed during polling; re-run the gate"
+                    )
+                sentinel_identity = current_identity
+                fresh, _ = _read_pr_identity(run, root, resolved)
+                if fresh != pr:
+                    identity_stable = False
+                    integrated_verdict = "unknown"
+                    integrated_detail = (
+                        "PR identity changed or became unavailable during sentinel read"
+                    )
+                    reasons.append(integrated_detail)
         if (
             not wait
-            or head_overall != "pending"
+            or not identity_stable
             or attempts >= max_attempts
             or required_evidence is None
             or required_evidence.authority != "authoritative"
             or any(state != "ok" for state in head_sources.values())
+            or not required
+            or any(item.verdict not in {"pass", "pending"} for item in context_verdicts)
+            or (pr.merged and integrated_verdict not in {"pass", "pending"})
+            or (head_overall != "pending" and integrated_verdict != "pending")
         ):
             break
         pause(interval_seconds)
@@ -929,35 +996,17 @@ def build_delivery_gate_report(
     elif pr.is_draft and not pr.merged:
         reasons.append("PR is a draft")
 
-    integrated_verdict: SectionVerdict = "not_applicable"
-    integrated_detail = "not merged: the integrated tree does not exist yet"
-    sentinel_runs: tuple[CheckRunSummary, ...] = ()
-    sentinel_evidence: SentinelEvidence | None = None
     if pr.merged:
-        if pr.merge_commit is None:
+        if not identity_stable:
             integrated_verdict = "unknown"
-            integrated_detail = "PR is merged but gh reported no valid merge commit SHA"
-            unverified.append(integrated_detail)
-        else:
-            sentinel_evidence = read_sentinel_evidence(
-                root, pr.merge_commit, name=sentinel, run=run
+            integrated_detail = "PR or native policy identity is unverified during polling"
+        if integrated_verdict != "pass":
+            reasons.append(
+                f"integrated tree {(pr.merge_commit or 'unknown')[:12]} "
+                f"sentinel {sentinel_name!r}: "
+                f"{integrated_verdict} — {integrated_detail}"
             )
-            sentinel_name = sentinel_evidence.name
-            sentinel_runs = sentinel_evidence.runs
-            integrated_verdict = sentinel_evidence.verdict
-            integrated_detail = sentinel_evidence.detail
-            if integrated_verdict != "pass":
-                reasons.append(
-                    f"integrated tree {pr.merge_commit[:12]} sentinel {sentinel_name!r}: "
-                    f"{integrated_verdict} — {integrated_detail}"
-                )
-            fresh, _ = _read_pr_identity(run, root, resolved)
-            if fresh != pr:
-                identity_stable = False
-                head_verdict = "unknown"
-                integrated_verdict = "unknown"
-                integrated_detail = "PR identity changed or became unavailable during sentinel read"
-                reasons.append(integrated_detail)
+    sentinel_runs = sentinel_evidence.runs if sentinel_evidence else ()
 
     release: dict[str, Any] | None = None
     if query_release:

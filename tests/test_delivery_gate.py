@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import pytest
 from typer.testing import CliRunner
 
 from devxkit.delivery.gate import build_delivery_gate_json, build_delivery_gate_report
@@ -815,3 +816,198 @@ def test_pr_merge_identity_changes_during_sentinel_read(tmp_path: Path) -> None:
     assert report.verdict == "hold"
     assert report.integrated_verdict == "unknown"
     assert report.pr is not None and report.pr.merge_commit == MERGE
+
+
+@pytest.mark.parametrize(
+    ("final", "wait", "attempts", "expected", "integrated"),
+    [
+        ("success", True, 2, "pass", "pass"),
+        (None, True, 3, "hold", "pending"),
+        ("failure", True, 2, "hold", "fail"),
+        ("success", False, 1, "hold", "pending"),
+        ("skipped", True, 2, "hold", "skipped"),
+    ],
+)
+def test_merged_sentinel_wait(tmp_path, final, wait, attempts, expected, integrated):
+    root = _setup_repo(tmp_path)
+    pending = {**PASS_RUNS[MERGE][-1], "status": "in_progress", "conclusion": None}
+    fake = FakeGh(pr=PR_MERGED, runs=PASS_RUNS | {MERGE: [*PASS_RUNS[MERGE][:-1], pending]})
+    sleeps = []
+
+    def pause(seconds):
+        sleeps.append(seconds)
+        if final is not None:
+            fake.runs = PASS_RUNS | {
+                MERGE: [*PASS_RUNS[MERGE][:-1], {**PASS_RUNS[MERGE][-1], "conclusion": final}]
+            }
+
+    report = build_delivery_gate_report(
+        root,
+        pr_number=7,
+        runner=fake,
+        wait=wait,
+        max_attempts=3,
+        interval_seconds=5,
+        sleep=pause,
+    )
+    assert report.verdict == expected
+    assert report.integrated_verdict == integrated
+    assert report.polling["attempts_used"] == attempts
+    assert sleeps == [5] * (attempts - 1)
+    assert sum(MERGE in call[-1] and "check-runs" in call[-1] for call in fake.calls) == attempts
+
+
+@pytest.mark.parametrize(
+    "drift", ["head", "base", "state", "merge", "unavailable", "policy", "app", "run", "sha"]
+)
+def test_merged_sentinel_wait_holds_on_drift(tmp_path, drift):
+    root = _setup_repo(tmp_path)
+    pending = {**PASS_RUNS[MERGE][-1], "status": "queued", "conclusion": None}
+    fake = FakeGh(pr=PR_MERGED, runs=PASS_RUNS | {MERGE: [pending]})
+    sleeps = []
+
+    def pause(seconds):
+        sleeps.append(seconds)
+        final = {**PASS_RUNS[MERGE][-1], "id": 1}
+        if drift == "head":
+            fake.pr = {**PR_MERGED, "headRefOid": OTHER}
+        elif drift == "base":
+            fake.pr = {**PR_MERGED, "baseRefOid": OTHER}
+        elif drift == "state":
+            fake.pr = PR_OPEN
+        elif drift == "merge":
+            fake.pr = {**PR_MERGED, "mergeCommit": {"oid": OTHER}}
+        elif drift == "unavailable":
+            fake.pr_error = True
+        elif drift == "policy":
+            fake.contexts_error = True
+        elif drift == "app":
+            final["app"] = {"id": 999}
+        elif drift == "run":
+            final["id"] = 999
+        elif drift == "sha":
+            final["head_sha"] = OTHER
+        fake.runs = PASS_RUNS | {MERGE: [final]}
+
+    report = build_delivery_gate_report(
+        root,
+        pr_number=7,
+        runner=fake,
+        wait=True,
+        max_attempts=5,
+        interval_seconds=5,
+        sleep=pause,
+    )
+    assert report.verdict == "hold"
+    assert report.integrated_verdict == "unknown"
+    assert report.polling["attempts_used"] == 2
+    assert sleeps == [5]
+    assert not any(OTHER in call[-1] for call in fake.calls)
+
+
+@pytest.mark.parametrize(
+    "status, conclusion",
+    [
+        ("completed", "failure"),
+        ("completed", "success"),
+        ("completed", "skipped"),
+        ("completed", None),
+        ("bogus", None),
+        (None, None),
+    ],
+)
+def test_merged_terminal_sentinel_does_not_wait(tmp_path, status, conclusion):
+    root = _setup_repo(tmp_path)
+    runs = (
+        []
+        if status is None
+        else [{"name": "main-sentinel", "status": status, "conclusion": conclusion}]
+    )
+    fake = FakeGh(pr=PR_MERGED, runs=PASS_RUNS | {MERGE: runs})
+    report = build_delivery_gate_report(
+        root,
+        pr_number=7,
+        runner=fake,
+        wait=True,
+        max_attempts=5,
+        sleep=lambda _: pytest.fail("terminal sentinel must not sleep"),
+    )
+    assert report.verdict == ("pass" if conclusion == "success" else "hold")
+    assert report.polling["attempts_used"] == 1
+
+
+def test_merged_wait_shares_head_and_sentinel_budget(tmp_path):
+    root = _setup_repo(tmp_path)
+    head = [{**item, "status": "queued", "conclusion": None} for item in PASS_RUNS[HEAD][:2]]
+    sentinel = {**PASS_RUNS[MERGE][-1], "status": "queued", "conclusion": None}
+    fake = FakeGh(pr=PR_MERGED, runs={HEAD: head, MERGE: [sentinel]})
+    sleeps = []
+
+    def pause(seconds):
+        sleeps.append(seconds)
+        fake.runs = {HEAD: PASS_RUNS[HEAD], MERGE: [sentinel]}
+
+    report = build_delivery_gate_report(
+        root, pr_number=7, runner=fake, wait=True, max_attempts=2, interval_seconds=5, sleep=pause
+    )
+    assert report.verdict == "hold"
+    assert report.head_verdict == "pass"
+    assert report.integrated_verdict == "pending"
+    assert report.polling["attempts_used"] == 2
+    assert sleeps == [5]
+
+
+def test_cli_merged_wait(tmp_path, monkeypatch):
+    import devxkit.delivery.gate as gate_module
+
+    monkeypatch.chdir(_setup_repo(tmp_path))
+    pending = {**PASS_RUNS[MERGE][-1], "status": "queued", "conclusion": None}
+    fake = FakeGh(pr=PR_MERGED, runs=PASS_RUNS | {MERGE: [*PASS_RUNS[MERGE][:-1], pending]})
+    monkeypatch.setattr(gate_module, "_run", fake)
+    monkeypatch.setattr(gate_module, "_sleep", lambda _: setattr(fake, "runs", PASS_RUNS))
+    result = runner.invoke(
+        app,
+        [
+            "delivery",
+            "gate",
+            "--pr",
+            "7",
+            "--wait",
+            "--max-attempts",
+            "2",
+            "--interval",
+            "5",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.stdout
+    import json
+
+    assert json.loads(result.stdout)["polling"]["attempts_used"] == 2
+
+
+@pytest.mark.parametrize("problem", ["head_failure", "policy_unknown", "wrong_sha", "unreadable"])
+def test_pending_sentinel_does_not_wait_on_unverified_or_failed_gate(tmp_path, problem):
+    root = _setup_repo(tmp_path)
+    pending = {**PASS_RUNS[MERGE][-1], "status": "queued", "conclusion": None}
+    head = PASS_RUNS[HEAD]
+    if problem == "head_failure":
+        head = [{**head[0], "conclusion": "failure"}, *head[1:]]
+    if problem == "wrong_sha":
+        pending["head_sha"] = OTHER
+    fake = FakeGh(
+        pr=PR_MERGED,
+        contexts_error=problem == "policy_unknown",
+        runs={HEAD: head, MERGE: [pending]},
+    )
+
+    def scripted(argv, cwd):
+        if problem == "unreadable" and MERGE in argv[-1] and "check-runs" in argv[-1]:
+            return _ok({}, code=403)
+        return fake(argv, cwd)
+
+    report = build_delivery_gate_report(
+        root, pr_number=7, runner=scripted, wait=True, sleep=lambda _: pytest.fail("must not sleep")
+    )
+    assert report.verdict == "hold"
+    assert report.polling["attempts_used"] == 1
