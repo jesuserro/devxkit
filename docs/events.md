@@ -138,6 +138,12 @@ a scheduled check or timeout alone proves no completion. No remote push, backgro
 execution of receipt contents is involved. Keep the output private. If the
 worker cannot publish, no notice is produced; investigate separately.
 
+For hosted completion, use `devxkit delivery gate --pr N --wait --max-attempts 10 --interval 30`
+while connected. On an already-merged PR this can wait for a reported pending
+sentinel at the exact merge SHA within the same budget as required PR checks.
+Missing or unverified evidence stops with HOLD. This read-only wait reports
+evidence to the active caller and grants no integration or publication authority.
+
 ## Event identity and idempotency
 
 The event ID is `sha256(source | repo | identity | state)[:32]` — a pure

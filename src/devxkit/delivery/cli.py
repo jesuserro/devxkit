@@ -104,7 +104,7 @@ def gate_command(
         bool,
         typer.Option(
             "--wait",
-            help="Bounded read-only polling while required checks are pending.",
+            help="Bounded read-only polling for pending required checks or the merged sentinel.",
         ),
     ] = False,
     max_attempts: Annotated[

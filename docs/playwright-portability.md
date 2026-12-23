@@ -65,8 +65,15 @@ routing evidence; they do not establish live workstation acceptance.
 
 ## Browser checks and private targets
 
-Load the packaged `devxkit-playwright` skill for an executable browser smoke
-example, version matching and a compatible existing local Chromium fallback.
+Load the packaged `devxkit-playwright` skill before choosing a browser path.
+Its first-step executable preflight invokes `playwright-docker` directly with
+`--pull=never`, resolves the exact test import (`playwright` or
+`@playwright/test`) inside the intended `PLAYWRIGHT_DOCKER_PROJECT` mount,
+and compares the installed package version with the selected official
+`PLAYWRIGHT_DOCKER_IMAGE` tag. Run it before `devxkit playwright run` opens a
+bridge. If resolution fails or versions differ, select an existing compatible
+local package/browser pair or use the documented synthetic browser-binary
+probe with an available image. No package, browser or image download is needed.
 The Docker image provides browser binaries and OS dependencies; the project
 must supply a matching Playwright package. A Node fetch does not launch a
 browser. Use the injected URL in the actual browser test configuration.

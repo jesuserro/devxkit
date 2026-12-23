@@ -116,8 +116,13 @@ safe resume (nothing is persisted locally).
   plan for the declared version (published / ready-to-publish / blocked),
   with the same unknown-is-HOLD rule.
 - **Bounded polling.** `--wait --max-attempts N --interval S` re-reads the
-  same endpoints while required checks are pending; the budget is bounded
-  (attempts ≤ 60, interval 5–600 s) and Ctrl-C leaves nothing behind.
+  same endpoints while required checks or an already-merged PR’s exact-SHA
+  sentinel are pending. Both share one attempt budget (attempts ≤ 60, interval
+  5–600 s). Each attempt rechecks PR identity and native required policy.
+  A changed PR identity, policy or sentinel check identity yields HOLD. Missing
+  sentinel evidence yields immediate HOLD because absent policy and a check
+  yet to be reported cannot be distinguished reliably. Terminal or unverified
+  evidence stops polling immediately. Ctrl-C leaves nothing behind.
 - **Local evidence stays local.** The latest `devxkit ci run` receipt is
   surfaced as context only (`counts_toward: local_only`); a `mode:
   "selective"` receipt is explicitly not a full gate, and neither receipt
