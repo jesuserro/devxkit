@@ -186,6 +186,13 @@ def usage_quota_command(
             help="Explicit Claude stream-json log to read rate_limit_event status from.",
         ),
     ] = None,
+    claude_statusline: Annotated[
+        Path | None,
+        typer.Option(
+            "--claude-statusline",
+            help="Explicit saved Claude status line stdin JSON to read rate_limits from.",
+        ),
+    ] = None,
     days: Annotated[
         int, typer.Option("--days", min=1, max=366, help="History window in days.")
     ] = DEFAULT_DAYS,
@@ -218,6 +225,7 @@ def usage_quota_command(
     payload = build_inventory(
         providers=(provider,) if provider else PROVIDERS,
         claude_log=claude_log,
+        claude_statusline=claude_statusline,
         days=days,
         timeout=timeout,
         stale_after=stale_after,

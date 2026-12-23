@@ -279,11 +279,43 @@ calls a paid endpoint or uses an overage/fallback path.
 | Provider | Quota source | History | Notes |
 |----------|--------------|---------|-------|
 | Codex | `codex app-server` stdio JSON-RPC: `initialize`, `initialized`, `account/rateLimits/read`; bounded by `--timeout`, child killed on every exit | `.agent-runs` | Allowlisted: `usedPercent`, `windowDurationMins`, `resetsAt`, `limitId`, `planType`, `rateLimitReachedType`, `ordinaryUsageAllowed`. Account ids, credits and reset-credit entries are dropped. Runs from a neutral temporary directory. |
-| Claude | `rate_limit_event` in an explicit `--claude-log` stream-json file (no discovery) | none | Allowlisted: `status`, `resetsAt`, `rateLimitType`, `isUsingOverage`, `overageStatus`. No percentage is documented, so none is shown. Log mtime is only a stale upper bound, not an event timestamp; freshness is otherwise unknown. |
+| Claude | Explicit `--claude-statusline` snapshot of the documented status line stdin JSON (preferred), else `rate_limit_event` in an explicit `--claude-log` stream-json file (no discovery) | none | Statusline: allowlisted `rate_limits.five_hour` / `seven_day` `used_percentage` (0–100) and `resets_at` (epoch); all other fields ignored. Present only for Pro/Max/Ultra subscribers after the session's first response; windows vanish once reset. No capture timestamp exists, so freshness is `unknown` unless the reset passed or the file is older than `--stale-after`: routing never treats it as fresh. Stream-json log: allowlisted `status`, `resetsAt`, `rateLimitType`, `isUsingOverage`, `overageStatus`; no percentage. Log mtime is only a stale upper bound. |
 | OpenCode | unknown (Go usage needs an explicit authorized credential; auth stores are never read) | `opencode stats --json --days N`, `.agent-runs` | `cost` is shown only as an estimate reported by OpenCode. |
-| Cursor | unknown (no supported local source) | `.agent-runs` | |
+| Cursor | unknown (no documented quota source; `agent about`/`status` report plan tier and auth only) | `.agent-runs` | An in-session usage display is not verified subscription quota. |
 
 `percent_remaining` is derived only from a valid `usedPercent` (0–100); invalid windows
 are dropped. A window is `stale` when its reset time has passed or the snapshot is older
 than `--stale-after` seconds (default 1800), and `unknown` when it has no valid reset time.
 `context` is `unknown` for all providers: no credential-free source is supported.
+
+The Claude status line snapshot is an operator opt-in: the operator's own status
+line command may save its stdin JSON to a private file (mode 0600), and that path is
+passed explicitly. DevXKit never edits Claude settings, discovers snapshots, reads
+transcripts or credentials, or runs a model turn to refresh quota.
+Reads are bounded to 1 MiB even if the file grows during the read. A minimal
+capture persists only the two allowlisted windows' `used_percentage` and
+`resets_at`, atomically with mode 0600, never the full stdin (session, transcript
+path, cwd, cost, spend limit). No live snapshot is assumed to exist: until an
+operator enables such a status line, Claude quota stays `unknown`:
+
+```sh
+#!/bin/sh
+# Claude Code status line command (operator-owned; DevXKit never installs it).
+umask 077
+dir="${XDG_STATE_HOME:-$HOME/.local/state}/claude-quota"
+mkdir -p "$dir"
+tmp=$(mktemp "$dir/.rate-limits.XXXXXX") || exit 0
+jq -c 'def w: if type == "object" then {used_percentage, resets_at} else null end;
+  {rate_limits: {five_hour: (.rate_limits.five_hour | w),
+                 seven_day: (.rate_limits.seven_day | w)}}' > "$tmp" \
+  && mv "$tmp" "$dir/rate-limits.json" || rm -f "$tmp"
+printf 'quota snapshot saved\n'
+```
+
+Then: `devxkit agent usage quota --provider claude --claude-statusline
+"${XDG_STATE_HOME:-$HOME/.local/state}/claude-quota/rate-limits.json"`. DevXKit does
+not read third-party usage caches such as a Herdr agent-usage
+`~/.claude/statusline/.usage-cache.json`; their schema and upstream source are not
+documented here. OpenCode Go
+subscription usage has no documented read-only CLI source (`opencode stats` is
+historical tokens and an estimated cost, not quota), so it stays `unknown`.
