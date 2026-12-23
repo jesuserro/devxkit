@@ -333,6 +333,89 @@ def probe_claude_log(
     }
 
 
+_CLAUDE_STATUSLINE_WINDOWS = (("five_hour", 300), ("seven_day", 10080))
+MAX_STATUSLINE_BYTES = 1024 * 1024
+
+
+def probe_claude_statusline(
+    path: Path, *, now: float | None = None, stale_after: int = DEFAULT_STALE_AFTER_SECONDS
+) -> dict[str, Any]:
+    """Read allowlisted ``rate_limits`` windows from one explicit statusline JSON snapshot.
+
+    The snapshot is the documented JSON that Claude Code passes to a status line
+    command on stdin, saved by the operator. Only ``rate_limits.five_hour`` and
+    ``rate_limits.seven_day`` ``used_percentage``/``resets_at`` are read. The input
+    has no capture timestamp, so freshness is ``unknown`` unless provably stale.
+    """
+    source = "claude statusline stdin rate_limits (explicit snapshot)"
+    now = time.time() if now is None else now
+    try:
+        stat = path.stat()
+        if not path.is_file():
+            return _error_quota(source, "snapshot path is not a regular file")
+        if stat.st_size > MAX_STATUSLINE_BYTES:
+            return _error_quota(source, "snapshot exceeds the size bound")
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_STATUSLINE_BYTES + 1)
+    except OSError:
+        return _error_quota(source, "unable to read snapshot")
+    if len(raw) > MAX_STATUSLINE_BYTES:  # grew after stat; never read unbounded
+        return _error_quota(source, "snapshot exceeds the size bound")
+    try:
+        document = json.loads(raw)
+    except ValueError:
+        return _error_quota(source, "snapshot is not JSON")
+    if not isinstance(document, dict):
+        return _error_quota(source, "snapshot is not a JSON object")
+    observed = stat.st_mtime
+    limits = document.get("rate_limits")
+    if not isinstance(limits, dict):
+        return _unknown(
+            "snapshot has no rate_limits (subscriber-only; absent before the first response)",
+            source=source,
+            windows=[],
+        )
+    windows = []
+    for name, minutes in _CLAUDE_STATUSLINE_WINDOWS:
+        info = limits.get(name)
+        if not isinstance(info, dict):
+            continue
+        used = _num(info.get("used_percentage"))
+        if used is None or not 0 <= used <= 100:
+            continue
+        window: dict[str, Any] = {
+            "name": name,
+            "used_percent": used,
+            "percent_remaining": round(100 - used, 6),
+            "window_minutes": minutes,
+            "resets_at": None,
+            "resets_at_epoch": None,
+            "freshness": "unknown",
+        }
+        resets = _count(info.get("resets_at"))
+        if resets is not None and 0 < resets <= _MAX_EPOCH:
+            window["resets_at"] = _iso(resets)
+            window["resets_at_epoch"] = resets
+            if resets <= now:
+                window["freshness"] = "stale"
+        # File mtime is only an upper bound on capture time: it can prove a
+        # snapshot old, never fresh.
+        if now - observed > stale_after:
+            window["freshness"] = "stale"
+        windows.append(window)
+    quota: dict[str, Any] = {
+        "status": "available" if windows else "unknown",
+        "source": source,
+        "observed_at": None,
+        "snapshot_modified_at": _iso(observed),
+        "windows": windows,
+        "note": "freshness unknown: statusline input carries no capture timestamp",
+    }
+    if not windows:
+        quota["reason"] = "no rate_limits window with a valid used_percentage"
+    return quota
+
+
 # ------------------------------------------------------------------ OpenCode
 
 
@@ -438,6 +521,7 @@ def build_inventory(
     *,
     providers: tuple[str, ...] = PROVIDERS,
     claude_log: Path | None = None,
+    claude_statusline: Path | None = None,
     days: int = DEFAULT_DAYS,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     stale_after: int = DEFAULT_STALE_AFTER_SECONDS,
@@ -453,16 +537,19 @@ def build_inventory(
         if provider == "codex":
             quota = probe_codex(timeout=timeout, stale_after=stale_after)
         elif provider == "claude":
-            quota = (
-                probe_claude_log(claude_log, now=generated, stale_after=stale_after)
-                if claude_log is not None
-                else _unknown(
-                    "no explicit stream-json log supplied (--claude-log); "
-                    "a model call just to check quota is not made",
+            if claude_statusline is not None:
+                quota = probe_claude_statusline(
+                    claude_statusline, now=generated, stale_after=stale_after
+                )
+            elif claude_log is not None:
+                quota = probe_claude_log(claude_log, now=generated, stale_after=stale_after)
+            else:
+                quota = _unknown(
+                    "no explicit statusline snapshot (--claude-statusline) or stream-json "
+                    "log (--claude-log) supplied; a model call just to check quota is not made",
                     source=None,
                     windows=[],
                 )
-            )
         elif provider == "opencode":
             quota = _unknown(
                 "OpenCode Go usage requires an explicit authorized credential; "
@@ -475,7 +562,11 @@ def build_inventory(
             if native is None:
                 history["native_reason"] = native_reason
         else:
-            quota = _unknown("no supported local quota source for Cursor", source=None, windows=[])
+            quota = _unknown(
+                "no documented Cursor CLI quota source (about/status report plan, not usage)",
+                source=None,
+                windows=[],
+            )
         history["agent_runs"] = run_history(root, _RUN_BACKENDS[provider], days)
         entries.append(
             {

@@ -190,6 +190,79 @@ def test_claude_log_unknown_and_errors(tmp_path: Path) -> None:
     assert q.probe_claude_log(tmp_path)["status"] == "error"
 
 
+def test_claude_statusline_allowlist_and_freshness(tmp_path: Path) -> None:
+    import os
+
+    snap = tmp_path / "statusline.json"
+    snap.write_text(
+        json.dumps(
+            {
+                "session_id": "SECRET",
+                "transcript_path": "/private/SECRET.jsonl",
+                "cost": {"total_cost_usd": 1.5},
+                "context_window": {"used_percentage": 42},
+                "rate_limits": {
+                    "five_hour": {"used_percentage": 23.5, "resets_at": int(NOW) + 100},
+                    "seven_day": {"used_percentage": 140, "resets_at": int(NOW) + 100},
+                    "spend_limit": {"used_percentage": 5, "used_usd": 9},
+                },
+            }
+        )
+    )
+    os.utime(snap, (NOW, NOW))
+    quota = q.probe_claude_statusline(snap, now=NOW + 10)
+    text = json.dumps(quota)
+    assert quota["status"] == "available" and quota["observed_at"] is None
+    assert [w["name"] for w in quota["windows"]] == ["five_hour"]  # invalid 140 dropped
+    window = quota["windows"][0]
+    assert window["percent_remaining"] == 76.5 and window["window_minutes"] == 300
+    assert window["freshness"] == "unknown"  # never fresh without a capture time
+    assert "SECRET" not in text and "42" not in text and "used_usd" not in text
+    assert q.probe_claude_statusline(snap, now=NOW + 99999)["windows"][0]["freshness"] == "stale"
+    os.utime(snap, (NOW + 500, NOW + 500))
+    passed = q.probe_claude_statusline(snap, now=NOW + 600)
+    assert passed["windows"][0]["freshness"] == "stale"  # reset passed
+
+
+@pytest.mark.parametrize(
+    ("content", "status"),
+    [
+        ('{"model": {}}', "unknown"),
+        ('{"rate_limits": {"five_hour": {"used_percentage": "x"}}}', "unknown"),
+        ("not json", "error"),
+        ("[1]", "error"),
+    ],
+)
+def test_claude_statusline_unknown_and_malformed(tmp_path: Path, content: str, status: str) -> None:
+    snap = tmp_path / "s.json"
+    snap.write_text(content)
+    assert q.probe_claude_statusline(snap)["status"] == status
+    assert q.probe_claude_statusline(tmp_path / "missing")["status"] == "error"
+    assert q.probe_claude_statusline(tmp_path)["status"] == "error"
+
+
+def test_claude_statusline_size_bound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    snap = tmp_path / "s.json"
+    snap.write_text('{"rate_limits": {}}' + " " * 64)
+    assert q.probe_claude_statusline(snap)["status"] == "unknown"
+    monkeypatch.setattr(q, "MAX_STATUSLINE_BYTES", 16)
+    assert q.probe_claude_statusline(snap)["reason"] == "snapshot exceeds the size bound"
+
+
+def test_cli_claude_statusline_opt_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    snap = tmp_path / "s.json"
+    snap.write_text(json.dumps({"rate_limits": {"seven_day": {"used_percentage": 10}}}))
+    args = ["agent", "usage", "quota", "--provider", "claude", "--json"]
+    result = CliRunner().invoke(app, [*args, "--claude-statusline", str(snap)])
+    assert result.exit_code == 0
+    window = json.loads(result.stdout)["providers"][0]["quota"]["windows"][0]
+    assert window["name"] == "seven_day" and window["freshness"] == "unknown"
+    default = CliRunner().invoke(app, args)
+    assert json.loads(default.stdout)["providers"][0]["quota"]["status"] == "unknown"
+
+
 def test_opencode_stats_normalization_allowlist() -> None:
     raw = json.dumps(
         {

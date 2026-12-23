@@ -29,7 +29,7 @@ devxkit agent usage history
 devxkit agent usage totals
 devxkit agent usage export --format json
 devxkit agent usage export --format csv
-devxkit agent usage quota [--provider codex|claude|opencode|cursor] [--claude-log PATH] [--days N] [--json]
+devxkit agent usage quota [--provider codex|claude|opencode|cursor] [--claude-statusline PATH] [--claude-log PATH] [--days N] [--json]
 ```
 
 `quota` is a read-only inventory (`schema_version: 1`) that keeps four facts apart:

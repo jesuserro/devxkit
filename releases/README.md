@@ -10,6 +10,7 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
+[DevXKit v1.22.2](v1.22.2.md) adds an explicit Claude status line quota snapshot and a provider quota matrix.
 [DevXKit v1.22.1](v1.22.1.md) clarifies portable delivery, worker handoff and browser recovery guidance.
 
 [DevXKit v1.22.0](v1.22.0.md) covers local worker receipt waits, reusable CI evidence verification and delivery guidance.
