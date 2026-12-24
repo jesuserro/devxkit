@@ -13,6 +13,8 @@ Director review.
    expires, rerun the gate when checks are visible. An interrupted read leaves
    no continuation state to recover. `gh pr checks N --repo OWNER/REPO`
    can show workflow progress and links to jobs.
+   For a long CI run of known duration, use the explicit deadline and single
+   same-run scheduled check in the [final gate](final-gate.md#resume-hosted-validation-without-the-workstation).
 2. Compare the gate's head and base to the review record. Hold on drift,
    ambiguous policy, missing or skipped required checks, unreadable sources,
    or a failed check. A new head or base needs fresh evidence and review.

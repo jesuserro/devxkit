@@ -136,7 +136,11 @@ A chat Director cannot wake itself. Do not promise to "watch", "check back" or
 "notify" unless a real mechanism exists in this session; say what the user or a
 scheduled tool must do. Continuity is a private checkpoint plus re-verifiable
 evidence (process identity, Git exact head, local CI, event ledger), described
-in `references/continuity.md`; recover from that, never from a promise. Never run duplicate watchers on one task. Stop at the
+in `references/continuity.md`; recover from that, never from a promise. Never run duplicate watchers on one task.
+For pending hosted CI, use one bounded wait in the active caller up to an
+explicit deadline (known CI duration plus margin), then one durable scheduled
+check of the same run and attempt before yielding; never rerun it. A protection
+read refused with 403 is HOLD, not PASS. See `docs/runbooks/final-gate.md`. Stop at the
 agreed boundary and report; do not extend scope because things went well.
 
 ## 9. Observation: live vs log-only vs PASS
