@@ -381,14 +381,16 @@ def _ruleset_entries(payload: list[Any]) -> tuple[RequiredCheck, ...]:
     return tuple(dict.fromkeys(entries))
 
 
-def _delivery_config(root: Path) -> dict[str, Any]:
+def _delivery_config(root: Path) -> dict[str, Any] | None:
     try:
         project = tomllib.loads((root / ".project.toml").read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+    except FileNotFoundError:
         return {}
-    devxkit = project.get("devxkit")
-    delivery = devxkit.get("delivery") if isinstance(devxkit, dict) else None
-    return delivery if isinstance(delivery, dict) else {}
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return None
+    devxkit = project.get("devxkit", {})
+    delivery = devxkit.get("delivery", {}) if isinstance(devxkit, dict) else None
+    return delivery if isinstance(delivery, dict) else None
 
 
 def read_required_evidence(
@@ -453,7 +455,7 @@ def read_required_evidence(
         if conflict
         else f"required-check contexts unavailable: classic={classic_state}, rulesets={rules_state}"
     )
-    fallback = _delivery_config(root).get("fallback")
+    fallback = (_delivery_config(root) or {}).get("fallback")
     if isinstance(fallback, dict) and fallback.get("base_branch") == base_branch:
         contexts = fallback.get("required_contexts")
         if (
@@ -652,23 +654,28 @@ def _evaluate_contexts(
     return tuple(verdicts), overall
 
 
+def _sentinel_settings(root: Path, name: str | None) -> tuple[str, int | None, str | None]:
+    delivery = _delivery_config(root)
+    config = delivery.get("sentinel", {}) if delivery is not None else None
+    if not isinstance(config, dict):
+        return name or DEFAULT_SENTINEL_CHECK, None, "invalid sentinel configuration"
+    configured_name = config.get("name", DEFAULT_SENTINEL_CHECK)
+    selected = name if name is not None else configured_name
+    if not isinstance(selected, str) or not selected.strip():
+        return DEFAULT_SENTINEL_CHECK, None, "invalid sentinel name"
+    app = config.get("app_id") if selected == configured_name else None
+    if app is not None and (type(app) is not int or app <= 0):
+        return selected, None, "invalid sentinel app ID"
+    return selected, app, None
+
+
 def read_sentinel_evidence(
     root: Path, sha: str, *, name: str | None = None, run: GhRunner = _run
 ) -> SentinelEvidence:
     """Evaluate one check-run canary at an exact integrated SHA."""
-    configured = _delivery_config(root).get("sentinel")
-    config = configured if isinstance(configured, dict) else {}
-    configured_name = config.get("name", DEFAULT_SENTINEL_CHECK)
-    selected = name if name is not None else configured_name
-    if not isinstance(selected, str) or not selected.strip():
-        return SentinelEvidence(
-            sha, DEFAULT_SENTINEL_CHECK, None, "malformed", "unknown", "invalid sentinel name", ()
-        )
-    app = config.get("app_id") if selected == configured_name else None
-    if app is not None and (type(app) is not int or app <= 0):
-        return SentinelEvidence(
-            sha, selected, None, "malformed", "unknown", "invalid sentinel app ID", ()
-        )
+    selected, app, problem = _sentinel_settings(root, name)
+    if problem:
+        return SentinelEvidence(sha, selected, None, "malformed", "unknown", problem, ())
     if _sha(sha) is None:
         return SentinelEvidence(
             sha, selected, app, "malformed", "unknown", "invalid integrated SHA", ()
@@ -839,15 +846,17 @@ def build_delivery_gate_report(
             f"{MAX_INTERVAL_SECONDS:.0f} seconds"
         )
 
-    sentinel_name = sentinel if sentinel is not None else DEFAULT_SENTINEL_CHECK
+    sentinel_name, _, sentinel_problem = _sentinel_settings(root, sentinel)
+    reasons = [sentinel_problem] if sentinel_problem else []
     resolved, problem = _resolve_pr_number(root, pr_number, branch)
     if resolved is None:
-        return _hold_report(root, pr_number, sentinel_name, (problem or "no PR selected",))
+        return _hold_report(root, pr_number, sentinel_name, (*reasons, problem or "no PR selected"))
     pr, problem = _read_pr_identity(run, root, resolved)
     if pr is None:
-        return _hold_report(root, resolved, sentinel_name, (problem or "PR identity unavailable",))
+        return _hold_report(
+            root, resolved, sentinel_name, (*reasons, problem or "PR identity unavailable")
+        )
 
-    reasons: list[str] = []
     unverified: list[str] = []
     warnings: list[str] = []
 
@@ -1193,7 +1202,7 @@ def render_delivery_gate(report: DeliveryGateReport) -> str:
     lines.append(f"Head verdict: {report.head_verdict}")
     integrated = report.integrated_verdict
     if integrated == "not_applicable":
-        lines.append("Integrated tree: n/a (PR not merged)")
+        lines.append(f"Integrated tree ({report.sentinel_name}): n/a — {report.integrated_detail}")
     else:
         lines.append(
             f"Integrated tree ({report.sentinel_name}): {integrated} — {report.integrated_detail}"

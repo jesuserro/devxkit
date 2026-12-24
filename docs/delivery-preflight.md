@@ -47,6 +47,20 @@ readiness to `release plan`. Git identity and workstation configuration remain
 operator-owned. The command performs no push, fetch, identity repair or config
 write.
 
+## Native checks before push or protected staging
+
+1. Read the actual repository CI workflow, Makefile or native validation
+   contract. Select the applicable commands explicitly. Avoid automatic
+   execution of commands from documentation.
+2. Run cheap native format, lint and type checks where applicable, plus
+   targeted tests and all required local checks on the exact candidate.
+   Focused pytest results cover only the selected tests.
+3. Record worktree, branch, base, HEAD, candidate tree or diff and untracked
+   inputs, commands, elapsed times and exit codes. Recheck affected inputs
+   after edits and verify the tested identity before handoff.
+4. When practical, wait for hosted PASS on the exact PR head and base before
+   protected deployment. Retain the repository's publication requirements.
+
 ## Focused pre-push review for fixed artifacts and protected paths
 
 Use this checklist when a task changes a pinned dependency, its download URL,
@@ -101,7 +115,7 @@ Run it in the assigned checkout before handing the commit to the publisher.
    update the pin to the unexpected hash simply to pass CI. An authoritative
    editor/publisher copy with the original hash can establish provenance,
    but the project's selected retrieval path still needs verification.
-4. Run only the existing focused regression/build checks covering these
+4. Run the existing focused regression/build checks covering these
    inputs, plus applicable project-local obligations. Record exact SHA,
    paths, commands, exit codes, hash comparison, and unresolved checks.
    Recheck affected inputs after edits; a successful path test cannot prove

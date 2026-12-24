@@ -137,6 +137,15 @@ decision, not an autonomous recovery.
 
 ## Test gates and handoff
 
+Read the repository's actual CI workflow, Makefile or native validation
+contract. Select commands from the project and run them explicitly. Never
+execute commands automatically from documentation. Before push or protected
+staging, run the applicable cheap native format, lint and type checks plus
+targeted tests on the exact candidate. A focused pytest run covers only its
+tests. Record the base, HEAD, tree or diff identity, each command, elapsed
+time and exit code. Recheck affected inputs after edits. When practical,
+defer protected deployment until the exact PR head and base pass hosted CI.
+
 For routine public DevXKit (DXK) and WorkstationKit (WSK) PRs, run fast,
 focused native checks and complete any applicable local-only validation
 obligations. Run exhaustive local validation when explicitly requested or
