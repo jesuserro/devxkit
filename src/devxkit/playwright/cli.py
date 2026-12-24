@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
+from enum import StrEnum
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -12,6 +15,7 @@ from .doctor import build_doctor_report, format_doctor_human, format_doctor_json
 from .probe import Reachability
 from .resolve import format_resolve_json, format_resolve_report, resolve_target
 from .runner import format_run_preamble, prepare_and_run
+from .selection import select_runtime
 
 app = typer.Typer(
     help=(
@@ -20,6 +24,43 @@ app = typer.Typer(
     ),
     no_args_is_help=True,
 )
+
+
+class Package(StrEnum):
+    PLAYWRIGHT = "playwright"
+    TEST = "@playwright/test"
+
+
+@app.command("select")
+def select_cmd(
+    package: Annotated[Package, typer.Option(help="JS package imported by the test.")] = (
+        Package.PLAYWRIGHT
+    ),
+    local_only: Annotated[
+        bool, typer.Option(help="Skip Docker. Use for private or authenticated apps.")
+    ] = False,
+    package_path: Annotated[
+        Path | None, typer.Option(help="Existing package directory for local fallback.")
+    ] = None,
+    json_output: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Select an existing runtime without downloads, a bridge, or an app test."""
+    report = select_runtime(package.value, local_only=local_only, package_path=package_path)
+    if json_output:
+        typer.echo(json.dumps(report, indent=2))
+    else:
+        typer.echo(f"Runtime: {report['selected'] or 'unverified'} ({report['status']})")
+        typer.echo(f"Project: {report['project']}")
+        typer.echo(f"Docker: {json.dumps(report['docker'])}")
+        for attempt in report["local"]:
+            typer.echo(f"Local: {json.dumps(attempt)}")
+        if "command_prefix" in report:
+            typer.echo(f"Node command prefix: {json.dumps(report['command_prefix'])}")
+        if "npm_cache" in report:
+            typer.echo(f"npm cache: {report['npm_cache']}")
+        typer.echo("Application test: not run")
+    if report["selected"] is None:
+        raise typer.Exit(1)
 
 
 @app.command("resolve")

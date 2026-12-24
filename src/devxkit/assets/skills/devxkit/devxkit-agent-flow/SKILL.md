@@ -35,6 +35,12 @@ process exists; it does not mean the worker is busy, idle, or safe to interrupt.
 For browser checks, load `devxkit-playwright`. For linked-worktree index
 evidence, load `devxkit-gitnexus-recovery`.
 
+For a changed route, run the focused browser test first while iterating. Wait
+for the expected URL and fully rendered route-specific DOM after following
+links, including streamed content. Seal the exact commit, then run one full
+browser/public profile smoke when required. Record the commands, runtime,
+route assertions, outcome and SHA. Preserve all required CI checks.
+
 ## Read-only preflight
 
 The public default supports portable direct work. With a personal Herdr-first
@@ -43,7 +49,9 @@ opt-in, accept the Director's assignment through DevXKit 1.19's
 Capacity task tab. Before edits, confirm visible central terminal placement
 and genuine native Agents status separately with the Director. Record the
 machine, space, tab and terminal IDs and the App-reported agent and state.
-If placement or status is missing or unknown, report HOLD. A headless fallback
+Use the Director's verified native HEC App evidence when supplied for the same
+assignment, and repeat that identity and verification source at handoff.
+Report HOLD for missing or unknown required evidence. A headless fallback
 requires explicit operator approval and a record of the gap and fallback.
 
 Use HOME DC WSL for Linux project commands. HOME DC Windows is a separate

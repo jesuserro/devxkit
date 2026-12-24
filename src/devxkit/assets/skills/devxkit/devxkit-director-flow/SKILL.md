@@ -22,6 +22,12 @@ Details live in `references/` (load on demand):
 For browser checks, load `devxkit-playwright`. For linked-worktree index
 evidence, load `devxkit-gitnexus-recovery`.
 
+For a changed route, run the focused browser test first while iterating. Wait
+for the expected URL and fully rendered route-specific DOM after following
+links, including streamed content. Seal the exact commit, then run one full
+browser/public profile smoke when required. Record the commands, runtime,
+route assertions, outcome and SHA. Preserve all required CI checks.
+
 For fixed dependencies and protected paths, review the focused checklist in
 DXK `docs/delivery-preflight.md` before publishing.
 
@@ -160,6 +166,8 @@ even when placement is verified. Record the reported state without
 synthesizing it. Obtain independent process/session evidence for liveness
 or stop claims and use the exact-SHA gate for the task verdict.
 
+Include the verified native HEC App identity and evidence in the assignment
+and retain it in the handoff so the worker can bind it to the same launch.
 Require the worker to report its actual cwd, worktree root, Git common dir,
 branch, assigned base SHA, observed starting HEAD and current HEAD. Core may
 report the launch checkout. Verify the worker's Git identity against the
@@ -210,3 +218,12 @@ For a paused ordinary PR, use the [delivery resume runbook](https://github.com/j
 Record the exact head and base for independent review. Resume with a fresh
 read-only gate, and use native GitHub merge with the reviewed head match only
 after merge authorization.
+
+## Public deployment promotion
+
+After an authorized provider-native promotion reports success, follow
+`devxkit-release` and the final gate runbook's public promotion verification.
+Poll the exact canonical public identity within a finite budget, then verify
+key-route checksums and run one focused browser check with a loaded DOM
+assertion. Record stale, unexpected, or unavailable evidence separately.
+If the budget expires, report HOLD and preserve the original promotion result.
