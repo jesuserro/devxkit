@@ -22,11 +22,16 @@ Details live in `references/` (load on demand):
 For browser checks, load `devxkit-playwright`. For linked-worktree index
 evidence, load `devxkit-gitnexus-recovery`.
 
-For a changed route, run the focused browser test first while iterating. Wait
+For a changed route, run a small targeted UI smoke while iterating. Wait
 for the expected URL and fully rendered route-specific DOM after following
-links, including streamed content. Seal the exact commit, then run one full
-browser/public profile smoke when required. Record the commands, runtime,
-route assertions, outcome and SHA. Preserve all required CI checks.
+links, including streamed content. Seal the exact commit, then run the required
+browser suite once. Reuse verified results for the same SHA, inputs, runtime
+and coverage. Record the commands, runtime, route assertions, outcome and SHA.
+Preserve all required CI checks.
+
+For large minified HTML, compare DOM or structural counts and hashes. For
+cosmetic changes, normalize only the expected edits and compare bytes with
+`cmp`. Avoid quadratic diffs on megabyte-long lines.
 
 For fixed dependencies and protected paths, review the focused checklist in
 DXK `docs/delivery-preflight.md` before publishing.
@@ -132,14 +137,13 @@ the exact missing evidence and the next owner. Never round a HOLD up to PASS.
 
 ## 8. No promises you cannot keep
 
-A chat Director cannot wake itself. Do not promise to "watch", "check back" or
-"notify" unless a real mechanism exists in this session; say what the user or a
-scheduled tool must do. Continuity is a private checkpoint plus re-verifiable
-evidence (process identity, Git exact head, local CI, event ledger), described
-in `references/continuity.md`; recover from that, never from a promise. Never run duplicate watchers on one task.
-For pending hosted CI, use one bounded wait in the active caller up to an
-explicit deadline (known CI duration plus margin), then one durable scheduled
-check of the same run and attempt before yielding; never rerun it. A protection
+An authorized scheduled check can wake a Director early or late. While attached,
+use one bounded native `devxkit event wait-receipt` for the exact worker attempt
+or `gh run watch` for the verified CI run. Record the true deadline and exact
+identities in the private checkpoint and arrange one durable scheduled fallback
+when available. Re-read state on every wake. On early arrival preserve active
+work and its waiter. On late arrival resume the exact gate. Follow
+`references/continuity.md` for recovery. A protection
 read refused with 403 is HOLD, not PASS. See `docs/runbooks/final-gate.md`. Stop at the
 agreed boundary and report; do not extend scope because things went well.
 

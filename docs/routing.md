@@ -176,11 +176,12 @@ Exit codes: `0` ok / dry run ok, `1` refused with explicit reasons, `3` HOLD
 
 ## Continuity (no background promise)
 
-A chat Director cannot wake itself. Interrupted-chat recovery uses only
+An authorized scheduled check can wake a Director early or late. Recovery uses
 durable evidence: the private Director checkpoint (see the Director skill
 reference), `route status`, process identity (`pid:starttime`), exact-head
 local CI (`devxkit ci status`) and the event ledger (`devxkit event status`).
-Nothing here promises that anything will watch, notify or resume.
+Re-read the current state against the recorded deadline before resuming the
+exact gate. Preserve any active waiter, worker, CI run or artifact.
 
 ## Limits
 

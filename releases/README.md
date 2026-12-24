@@ -10,6 +10,7 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
+[DevXKit v1.22.7](v1.22.7.md) exposes the selected local Playwright import and clarifies linked-worktree and Director handoff evidence.
 [DevXKit v1.22.6](v1.22.6.md) replaces the fixed hosted-CI check count with an explicit deadline and same-run resume.
 [DevXKit v1.22.5](v1.22.5.md) adds Playwright runtime selection and documents focused browser checks and bounded post-promotion verification.
 [DevXKit v1.22.4](v1.22.4.md) extends bounded delivery polling to the integrated sentinel and clarifies Playwright package/image preflight.

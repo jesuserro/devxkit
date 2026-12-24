@@ -139,8 +139,22 @@ devxkit gitnexus status --json
 devxkit gitnexus status --repo devxkit --json
 ```
 
-Use the actual inventory name. Compare the canonical entry's full
-`indexed_head` with the worker's full `head`, branch and dirty state.
+Use the actual inventory name. Verify the registered alias with `gitnexus list`
+and match its path to the canonical entry. From the worker root, compare the
+two absolute common directories using that verified path:
+
+```bash
+git rev-parse --path-format=absolute --git-common-dir
+git -C "$CANONICAL_PATH" rev-parse --path-format=absolute --git-common-dir
+```
+
+Record the assigned full base SHA separately from the worker's current HEAD,
+branch and dirty state. With matching common directories, a CURRENT canonical
+entry, `repo_path_matches: true`, `evidence_scope: checkout_freshness` and
+`indexed_head` equal to the assigned base, label the graph **baseline only**.
+It covers the base, even after the worker commits. Worker freshness, changed
+scope and risk remain unverified by that graph. A mismatch leaves even the
+base unverified.
 The inventory entry describes its own checkout, not the worker. Even a
 CURRENT main index may be behind a feature worktree. `linked_worktree` and
 `evidence_scope` in status expose local context: `checkout_freshness` describes
@@ -169,7 +183,7 @@ incomplete graph is baseline/unverified evidence; never infer LOW risk.
 Use `git diff <assigned-base> HEAD`, `git diff HEAD`, `rg` in the actual worktree,
 and focused tests to establish actual callers, changed paths and behavior.
 
-The Director/operator may preview guarded refresh on the inventory's canonical main
+After the final gate, the Director/operator may preview guarded refresh on the inventory's canonical main
 checkout with `devxkit gitnexus refresh --repo devxkit --dry-run --json`, then,
 with authority and after reviewing the guards, execute
 `devxkit gitnexus refresh --repo devxkit --json`. A linked worktree remains

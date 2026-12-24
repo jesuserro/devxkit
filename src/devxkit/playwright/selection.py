@@ -248,6 +248,7 @@ def select_runtime(package: str, *, local_only: bool, package_path: Path | None)
                 **report,
                 "selected": "local",
                 "status": "synthetic_smoke_passed",
+                "import_path": result["import_path"],
                 "command_prefix": command,
             }
         if result["status"] == "budget_exhausted":
