@@ -50,6 +50,43 @@ recommends unsetting `LD_LIBRARY_PATH` for that invocation. Use trusted existing
 packages. The result is runtime readiness evidence. Run the application test
 separately. Selection exits 1 when no runtime was verified.
 
+### Run the selected local runtime
+
+For `selected: "local"`, use the top-level `import_path` and every argument in
+`command_prefix`. This Bash example uses NUL delimiters to preserve spaces
+and mirrors the probe environment for this invocation only. A successful
+library retry already includes `env -u LD_LIBRARY_PATH` in the prefix.
+
+```bash
+set -euo pipefail
+report=$(devxkit playwright select --local-only --json)
+mapfile -d '' -t prefix < <(jq -j '.command_prefix[] | . + "\u0000"' <<<"$report")
+import_path=$(jq -er 'select(.selected == "local") | .import_path' <<<"$report")
+env -u NODE_OPTIONS -u NODE_PATH -u NODE_COMPILE_CACHE -u PWDEBUG -u BASH_ENV \
+  NODE_DISABLE_COMPILE_CACHE=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+  "${prefix[@]}" --input-type=module - "$import_path" <<'JS'
+import { pathToFileURL } from 'node:url';
+const imported = await import(pathToFileURL(process.argv[2]).href);
+const chromium = imported.chromium ?? imported.default?.chromium;
+const browser = await chromium.launch({
+  headless: true,
+  args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'],
+});
+try {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  await context.route('**/*', route => route.abort());
+  const page = await context.newPage();
+  await page.goto('data:text/html,<title>Synthetic smoke</title>');
+  if (await page.title() !== 'Synthetic smoke') throw new Error('Unexpected title');
+  console.log('Synthetic smoke passed');
+} finally {
+  await browser.close();
+}
+JS
+```
+
+### Docker
+
 ```bash
 devxkit playwright resolve --url http://127.0.0.1:8000 --json
 PLAYWRIGHT_DOCKER_EXTRA_ARGS=--pull=never devxkit playwright run --url http://127.0.0.1:8000 -- node smoke.cjs

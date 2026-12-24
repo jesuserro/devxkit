@@ -1,8 +1,8 @@
 # Continuity and recovery (private checkpoint)
 
-A chat Director cannot wake itself, keep a background watcher alive or promise
-to "check back". Continuity therefore rests on **durable, private evidence that
-a later session can re-read**, never on a promise. Nothing here is a daemon.
+An authorized scheduled check can wake a Director. Timing varies. A local
+receipt reaches an attached waiter through stdout. For a disconnected Director,
+keep **durable, private evidence that a later session can re-read**.
 
 ## Private checkpoint
 
@@ -23,6 +23,8 @@ inferred:
 - active process identity: `pid:starttime` (plus boot id) and its cwd, or
   `null` when no process is running
 - phase and the exact next gate (what evidence closes it)
+- true UTC deadline, scheduled check ID if available, active waiter identity,
+  and for hosted CI the repository, PR, head, base, run ID and attempt
 - assigned base, reviewed HEAD (full SHAs), unique run ID, private attempt
   directory, receipt path and separate completed check/artifact paths
 - pending tasks and their dependency order
@@ -56,8 +58,19 @@ Re-read, in this order, and trust only what is re-proven:
    check outputs separate; use fresh build/output paths per attempt and bind
    validation to expected current HEAD. A receipt is a self-report requiring
    independent verification of Git, checks and writer closure. Local wait
-   returns local stdout; for a disconnected Director use an available
-   authorized bounded scheduled check, or resume from the checkpoint.
+   returns local stdout.
+
+While attached, use one bounded native wait for the exact attempt. For CI,
+verify the run ID, attempt and head with `gh run view` before and after
+`gh run watch RUN_ID --repo OWNER/REPO --exit-status`, bounded by the
+remaining time. Before yielding with pending work, arrange one durable
+authorized scheduled fallback if available. Keep the original deadline.
+
+On any wake, re-read the checkpoint and current evidence above. If early,
+preserve the active waiter, worker, CI and artifact. Use the remaining time
+only for an outstanding wait with no active waiter. If late, resume the exact
+gate from current evidence. A still-pending gate past its deadline is HOLD.
+Confirm completion against the recorded identities before advancing.
 
 Under the personal Herdr-first opt-in, re-verify the visible central terminal
 and actual native Agents status before resuming implementation. Record HOLD

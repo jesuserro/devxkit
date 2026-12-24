@@ -75,20 +75,22 @@ devxkit gitnexus status    # structured freshness cross-check
 From the assigned root, use `devxkit agent preflight --local-only --json`,
 `devxkit gitnexus status --json` and
 `devxkit gitnexus status --repo NAME --json` for the canonical inventory entry.
-Compare the canonical `indexed_head` with the worker's full HEAD, branch
-and dirty state. A CURRENT inventory entry proves freshness for its own
-checkout when `repo_path_matches` is true and `evidence_scope` is
-`checkout_freshness`. Foreign metadata and missing provenance are unverified until the
-canonical alias and its provenance have been checked. Linked worktree metadata is at most baseline; stale, incomplete or
-missing evidence never establishes LOW risk.
+Match the registered alias and path from `gitnexus list` to the canonical
+entry. Run `git rev-parse --path-format=absolute --git-common-dir` in the
+worker root and with `git -C "$CANONICAL_PATH" rev-parse --path-format=absolute --git-common-dir`.
+Require identical common directories, CURRENT status, `repo_path_matches: true`,
+`evidence_scope: checkout_freshness` and canonical `indexed_head` equal to the
+full assigned base SHA. Record the worker HEAD, branch and dirty state separately.
+Mark the graph **baseline only**. Worker freshness, changed scope and LOW risk
+remain unproven. Missing or mismatched evidence leaves the base unverified.
 
 When MCP is unavailable, use `gitnexus query/context/impact/detect-changes`
 with explicit `--repo REGISTERED_ALIAS` (verify the alias with
 `gitnexus list`). Detect-changes uses the selected repository's diff context.
-Verify that context; use `git diff`, `rg` and focused tests in the worker
+Verify that context; use `git diff <assigned-base> HEAD`, `git diff HEAD`, `rg` and focused tests in the worker
 checkout for actual change evidence. See DXK `docs/gitnexus-operations.md`.
 
-The operator previews canonical refresh with
+After the final gate the Director/operator previews canonical refresh with
 `devxkit gitnexus refresh --repo NAME --dry-run --json`, reviews guards,
 then explicitly runs `devxkit gitnexus refresh --repo NAME --json` if authorized.
 Refresh only the authorized canonical main checkout. A linked worktree has

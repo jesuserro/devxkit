@@ -81,7 +81,10 @@ Local selection checks the project JS package, then a supplied
 `--package-path` or existing packages under the default npm npx cache
 (up to 128 cache directory entries). It checks the package's Chromium and
 headless-shell revisions and executable paths and requires a bounded native
-smoke using a synthetic data URL. Use the reported import and command prefix.
+smoke using a synthetic data URL. Successful local JSON reports expose the
+absolute `import_path` alongside the existing `command_prefix` array and retain
+the individual attempts in `local`. Use the [Bash and Node example](../src/devxkit/assets/skills/devxkit/devxkit-playwright/SKILL.md#run-the-selected-local-runtime)
+to pass the prefix as argv and load either CommonJS or ESM.
 Selection exits 1 if no runtime is verified. For private or authenticated
 targets use `--local-only` and run the actual test with the original URL.
 Docker readiness establishes package resolution and version compatibility.
