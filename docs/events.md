@@ -143,6 +143,10 @@ while connected. On an already-merged PR this can wait for a reported pending
 sentinel at the exact merge SHA within the same budget as required PR checks.
 Missing or unverified evidence stops with HOLD. This read-only wait reports
 evidence to the active caller and grants no integration or publication authority.
+For a long CI run with a known duration, set an explicit deadline and, before
+disconnecting, one durable scheduled check bound to the same run and attempt
+(see [final gate](runbooks/final-gate.md#resume-hosted-validation-without-the-workstation)).
+A PR notification is not workflow completion.
 
 ## Event identity and idempotency
 

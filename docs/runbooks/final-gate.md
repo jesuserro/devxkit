@@ -37,16 +37,34 @@ Current workflow for the public DevXKit release. Applies to a task authorized fo
 ## Resume hosted validation without the workstation
 
 An ordinary PR can be followed from any authenticated GitHub client. When the
-PR opens, record its number, exact head and base SHAs, and the applicable
-checks. If the hosted run is queued or in progress, schedule one delayed
-read-only check. A scheduled wake says when to look, not that CI passed.
+PR opens, record its number, exact head and base SHAs, the applicable checks,
+the run ID and attempt, and an explicit deadline: the known duration of that
+CI plus a stated margin. The deadline replaces any fixed count of checks; past
+it, a still-pending run is HOLD.
 
-At that check, re-read the PR and the run for the recorded head. If the head or
-base changed, discard the old checkpoint; do not reuse its result. If the run
-is still pending, allow one more bounded check, then report HOLD rather than
-polling indefinitely. Confirm the result of every applicable job before
-reporting a hosted PASS. If run metadata is incomplete, inspect the GitHub
-Actions run and its PR association; ambiguity is still HOLD.
+While connected, wait in the active caller with one bounded wait, for example
+`devxkit delivery gate --pr N --wait`. Where protection reads are refused (for
+example HTTP 403 on a private repository without protection access), verify
+the run with `gh run view RUN_ID --repo OWNER/REPO --json attempt,headSha,status,conclusion,jobs`
+and wait once, bounded by the seconds remaining before the deadline:
+`timeout --foreground "${REMAINING_SECONDS}s" gh run watch RUN_ID --repo OWNER/REPO --exit-status`.
+Exit 124 means the outcome is unknown, not failed or passed. Re-read the exact
+run attempt with `gh run view` before the next decision. Run a single wait per
+run, with no extra sleep or polling loop alongside it.
+The 403 means protection evidence is missing: report HOLD on protection, not
+PASS, unless the repository owner has already approved a manual gate for it.
+
+If the run is still pending, record one durable scheduled check with the same
+PR, head, base, run ID, attempt and deadline before yielding or disconnecting.
+A scheduled wake says when to look, not that CI passed. A PR notification can
+wake a subscribed Director, but it is not a workflow-completion notification.
+A local receipt alone cannot wake a remote Director.
+
+At that check, re-read the PR and the same run attempt. If the head, base, run
+or attempt changed, discard the old checkpoint; do not reuse its result. Never
+rerun or restart a run to obtain a result. Confirm the terminal result of every
+applicable job before reporting a hosted PASS. If run metadata is incomplete,
+inspect the GitHub Actions run and its PR association; ambiguity is still HOLD.
 
 This does not rerun CI, waive any local-only validation obligation, or authorize
 integration. It requires no local CLI, worker receipt, or new service.
@@ -55,7 +73,8 @@ integration. It requires no local CLI, worker receipt, or new service.
 
 For a native Herdr worker, record the assigned worktree, base SHA, worker and
 attempt ID before stepping away. Have the worker leave a private receipt
-outside the checkout. At a bounded scheduled check, read the receipt from that
+outside the checkout; each new attempt writes a new receipt file and never
+overwrites an earlier one. At a bounded scheduled check, read the receipt from that
 worktree using the [worker handoff commands](../events.md#local-worker-handoff).
 The workstation must be reachable for this path; the hosted PR path above is
 independent.
