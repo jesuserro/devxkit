@@ -13,6 +13,9 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/hec-wake.yml
 REPO = "jesuserro/devxkit"
 SHA = "a" * 40
 MARKER = "<!-- dxk-hec-wake:v1 -->"
+# Identity verified on the real PR #96 wake comment 8039388096.
+BOT = {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}
+HUMAN = {"login": "maintainer", "id": 1001, "type": "User"}
 
 
 def workflow():
@@ -134,11 +137,24 @@ def test_exact_comment_and_dedup(pilot, event):
         f"DXK-HEC-CI-COMPLETE v1 repo={REPO} pr=95 run=51617605423 attempt=2 "
         f"head={SHA} event={event} conclusion={run['conclusion']}"
     )
-    comments = [[{"body": body.replace("attempt=2", "attempt=1")}]]
-    assert execute(comments=comments) == [
+    post = [
         ["--method", "POST", f"repos/{REPO}/issues/95/comments", "-f", f"body={body}", "--silent"]
     ]
-    assert execute(comments=[*comments, [{"body": body}]]) == []
+    other_attempt = body.replace("attempt=2", "attempt=1")
+    comments = [[{"body": other_attempt, "user": BOT}]]
+    assert execute(comments=comments) == post
+    assert execute(comments=[*comments, [{"body": body, "user": BOT}]]) == []
+    for user in [
+        HUMAN,
+        {**BOT, "id": 41898283},
+        {**BOT, "login": "github-actions"},
+        {**BOT, "type": "User"},
+        {**BOT, "id": "41898282"},
+        {k: v for k, v in BOT.items() if k != "id"},
+        None,
+    ]:
+        copy = {"body": body} if user is None else {"body": body, "user": user}
+        assert execute(comments=[*comments, [copy]]) == post
 
 
 @pytest.mark.parametrize(

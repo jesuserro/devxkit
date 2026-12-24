@@ -77,7 +77,11 @@ jobs:
 
           body="DXK-HEC-CI-COMPLETE v1 repo=$repo pr=$pr run=$id attempt=$attempt head=$sha event=$event conclusion=$conclusion"
           comments="$api/issues/$pr/comments"
+          # Only an authentic GitHub Actions comment suppresses; a copied body does not.
           # shellcheck disable=SC2016
-          exists=$(gh api --paginate --slurp "$comments" | jq -r --arg body "$body" 'any(.[][]; .body == $body)')
+          exists=$(gh api --paginate --slurp "$comments" | jq -r --arg body "$body" '
+            any(.[][]; .body == $body and .user.login == "github-actions[bot]"
+              and .user.id == 41898282 and .user.type == "Bot")
+          ')
           [[ "$exists" == false ]] || exit 0
           gh api --method POST "$comments" -f body="$body" --silent

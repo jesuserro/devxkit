@@ -175,8 +175,10 @@ The notifier compares the completed event with the current run and uses
 one matching same-repository PR targeting `main` and rechecks its current
 state and marker. A `pull_request` needs the exact open PR head. A `push`
 needs the merged PR's exact `merge_commit_sha` on `main`. The notifier checks
-all comment pages for the exact signal before posting. The line uses the
-run's full SHA and actual conclusion, including failures.
+all comment pages for the exact signal before posting. Only a copy from the
+authentic `github-actions[bot]` (numeric ID 41898282, type `Bot`) suppresses
+it; an identical human, missing or wrong-identity copy does not. The line
+uses the run's full SHA and actual conclusion, including failures.
 
 ```text
 DXK-HEC-CI-COMPLETE v1 repo=jesuserro/devxkit pr=<number> run=<id> attempt=<number> head=<sha> event=<pull_request|push> conclusion=<conclusion>
