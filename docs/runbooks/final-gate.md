@@ -46,16 +46,19 @@ While connected, wait in the active caller with one bounded wait, for example
 `devxkit delivery gate --pr N --wait`. Where protection reads are refused (for
 example HTTP 403 on a private repository without protection access), verify
 the run with `gh run view RUN_ID --repo OWNER/REPO --json attempt,headSha,status,conclusion,jobs`
-and wait once with `gh run watch RUN_ID --repo OWNER/REPO --exit-status`.
-Run a single wait per run, with no extra sleep or polling loop alongside it.
+and wait once, bounded by the seconds remaining before the deadline:
+`timeout --foreground "${REMAINING_SECONDS}s" gh run watch RUN_ID --repo OWNER/REPO --exit-status`.
+Exit 124 means the outcome is unknown, not failed or passed. Re-read the exact
+run attempt with `gh run view` before the next decision. Run a single wait per
+run, with no extra sleep or polling loop alongside it.
 The 403 means protection evidence is missing: report HOLD on protection, not
 PASS, unless the repository owner has already approved a manual gate for it.
 
-Before yielding or disconnecting while the run is pending, record one durable
-scheduled check with the same PR, head, base, run ID, attempt and deadline.
-A scheduled wake says when to look, not that CI passed. A PR notification or
-local receipt does not prove workflow completion and cannot wake a
-disconnected Director.
+If the run is still pending, record one durable scheduled check with the same
+PR, head, base, run ID, attempt and deadline before yielding or disconnecting.
+A scheduled wake says when to look, not that CI passed. A PR notification can
+wake a subscribed Director, but it is not a workflow-completion notification.
+A local receipt alone cannot wake a remote Director.
 
 At that check, re-read the PR and the same run attempt. If the head, base, run
 or attempt changed, discard the old checkpoint; do not reuse its result. Never
@@ -70,7 +73,8 @@ integration. It requires no local CLI, worker receipt, or new service.
 
 For a native Herdr worker, record the assigned worktree, base SHA, worker and
 attempt ID before stepping away. Have the worker leave a private receipt
-outside the checkout. At a bounded scheduled check, read the receipt from that
+outside the checkout; each new attempt writes a new receipt file and never
+overwrites an earlier one. At a bounded scheduled check, read the receipt from that
 worktree using the [worker handoff commands](../events.md#local-worker-handoff).
 The workstation must be reachable for this path; the hosted PR path above is
 independent.
