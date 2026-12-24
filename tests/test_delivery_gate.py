@@ -10,7 +10,11 @@ from urllib.parse import urlsplit
 import pytest
 from typer.testing import CliRunner
 
-from devxkit.delivery.gate import build_delivery_gate_json, build_delivery_gate_report
+from devxkit.delivery.gate import (
+    build_delivery_gate_json,
+    build_delivery_gate_report,
+    render_delivery_gate,
+)
 from devxkit.main import app
 
 runner = CliRunner()
@@ -168,6 +172,45 @@ def test_open_pr_with_required_success_at_exact_head_passes(tmp_path: Path) -> N
     assert payload["scope"] == "read_only"
     assert payload["local_evidence"] is None
     assert payload["integrated_tree"]["applicable"] is False
+    assert payload["integrated_tree"]["sentinel"]["name"] == "main-sentinel"
+
+
+@pytest.mark.parametrize("override, expected", [(None, "canary"), ("other", "other")])
+@pytest.mark.parametrize("pr_error", [False, True])
+def test_sentinel_name_before_merge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    override: str | None,
+    expected: str,
+    pr_error: bool,
+) -> None:
+    root = _setup_repo(tmp_path)
+    with (root / ".project.toml").open("a", encoding="utf-8") as file:
+        file.write('\n[devxkit.delivery.sentinel]\nname = "canary"\napp_id = 15368\n')
+    fake = FakeGh(pr_error=pr_error)
+    report = build_delivery_gate_report(root, pr_number=7, sentinel=override, runner=fake)
+    assert report.verdict == ("hold" if pr_error else "pass")
+    assert report.sentinel_name == expected
+    assert report.sentinel_evidence is None
+    assert build_delivery_gate_json(report)["integrated_tree"]["sentinel"]["name"] == expected
+    assert f"Integrated tree ({expected})" in render_delivery_gate(report)
+    assert all(MERGE not in " ".join(call) for call in fake.calls)
+    if not pr_error:
+        monkeypatch.setattr("devxkit.delivery.gate.find_open_pr_for_branch", lambda *_: None)
+        missing = build_delivery_gate_report(root, sentinel=override, runner=fake)
+        assert missing.verdict == "hold"
+        assert missing.sentinel_name == expected
+
+
+@pytest.mark.parametrize("declaration", ['name = " "', "app_id = false", "name = 1", "name = ["])
+@pytest.mark.parametrize("pr", [PR_OPEN, PR_MERGED])
+def test_malformed_sentinel_holds(tmp_path: Path, declaration: str, pr: dict[str, Any]) -> None:
+    root = _setup_repo(tmp_path)
+    with (root / ".project.toml").open("a", encoding="utf-8") as file:
+        file.write(f"\n[devxkit.delivery.sentinel]\n{declaration}\n")
+    report = build_delivery_gate_report(root, pr_number=7, runner=FakeGh(pr=pr))
+    assert report.verdict == "hold"
+    assert any("invalid sentinel" in reason for reason in report.reasons)
 
 
 def test_merged_pr_requires_sentinel_success_at_exact_merge_commit(tmp_path: Path) -> None:

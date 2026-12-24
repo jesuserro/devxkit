@@ -152,7 +152,9 @@ app_id = 15368
 
 Fallback contexts are reported as `inferred` and always yield HOLD. The gate
 retains any readable native requirements alongside the declaration. An
-unconfigured sentinel uses `main-sentinel`. An explicit `--sentinel` supplies
+unconfigured sentinel uses `main-sentinel`. The report shows the selected
+name before merge and when PR identity is unavailable. Malformed sentinel
+configuration yields HOLD. An explicit `--sentinel` supplies
 the check name for that invocation, and the declared app pin applies to
 the declared name. For a consumer with a different sentinel, use its
 authoritative repository declaration; for example, if its integrated check

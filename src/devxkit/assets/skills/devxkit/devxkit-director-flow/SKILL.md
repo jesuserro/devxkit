@@ -44,6 +44,13 @@ install/cleanup rights, and the agreed stop boundary. Exercise granted
 authority without repeated confirmation. Ask once with a recommendation only
 when an essential action exceeds that scope or needs human intervention.
 
+At kickoff, record the repository's selected sentinel name and declared app
+pin (or unknown) in the private checkpoint before merge. Cite the committed
+`.project.toml` revision or authoritative workflow/check and record any
+`--sentinel` override. Use `devxkit delivery gate --pr N --json` to confirm
+`integrated_tree.sentinel.name` when a PR is available. Verify each consumer
+independently and resolve discrepancies before merge.
+
 ## 2. Dependency DAG and disjoint waves
 
 List tasks and their dependencies. A wave is a set of ready tasks whose write
@@ -100,6 +107,14 @@ stop event or a log end is not proof of stopping or of success.
   account, repository permission and branch history evidence before handoff
   for publication. Investigate HOLD and unknown results within the operator's
   Git and GitHub configuration authority.
+- Read the actual repository CI workflow, Makefile or native validation
+  contract. Before push or protected staging, verify that the worker ran
+  applicable cheap native format, lint and type checks plus targeted tests
+  on the exact candidate. Require base, HEAD, tree or diff identity, commands,
+  elapsed times and exit codes. Focused pytest alone leaves the other checks
+  unverified. Select commands explicitly, without executing documentation
+  automatically. Prefer protected deployment after exact PR head/base PASS
+  when practical.
 - For routine public DevXKit (DXK) and WorkstationKit (WSK) PRs, verify focused
   native checks and applicable local-only validation obligations on the exact
   implementation revision. Run exhaustive local validation when explicitly
@@ -141,8 +156,12 @@ An authorized scheduled check can wake a Director early or late. While attached,
 use one bounded native `devxkit event wait-receipt` for the exact worker attempt
 or `gh run watch` for the verified CI run. Record the true deadline and exact
 identities in the private checkpoint and arrange one durable scheduled fallback
-when available. Re-read state on every wake. On early arrival preserve active
-work and its waiter. On late arrival resume the exact gate. Follow
+when available. On every wake record actual UTC now, `scheduledFor`, the signed
+delta (now minus scheduled time) and deadline remaining. Re-read exact state
+and verify the waiter process and session. A transport timeout leaves native
+exit unknown. Only an observed native exit 124 establishes a wait timeout.
+On early arrival preserve active work and its waiter. On late arrival resume
+the exact gate. Follow
 `references/continuity.md` for recovery. A protection
 read refused with 403 is HOLD, not PASS. See `docs/runbooks/final-gate.md`. Stop at the
 agreed boundary and report; do not extend scope because things went well.

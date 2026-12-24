@@ -48,8 +48,8 @@ example HTTP 403 on a private repository without protection access), verify
 the run with `gh run view RUN_ID --repo OWNER/REPO --json attempt,headSha,status,conclusion,jobs`
 and wait once, bounded by the seconds remaining before the deadline:
 `timeout --foreground "${REMAINING_SECONDS}s" gh run watch RUN_ID --repo OWNER/REPO --exit-status`.
-Exit 124 means the outcome is unknown, not failed or passed. Re-read the exact
-run attempt with `gh run view` before the next decision. Run a single wait per
+Confirmed native exit 124 means the wait expired and the outcome is unknown.
+Re-read the exact run attempt with `gh run view` before the next decision. Run a single wait per
 run, with no extra sleep or polling loop alongside it.
 The 403 means protection evidence is missing: report HOLD on protection, not
 PASS, unless the repository owner has already approved a manual gate for it.
@@ -59,6 +59,16 @@ PR, head, base, run ID, attempt and deadline before yielding or disconnecting.
 A scheduled wake says when to look, not that CI passed. A PR notification can
 wake a subscribed Director, but it is not a workflow-completion notification.
 A local receipt alone cannot wake a remote Director.
+
+For both hosted and worker checks, record actual UTC now (`date -u +%FT%TZ`),
+the scheduled check ID and `scheduledFor` in UTC. Record now minus
+`scheduledFor` in signed seconds (negative early, positive late) and
+max(0, deadline minus now) in seconds. Mark missing timing evidence unknown.
+Keep the original deadline. A process or session transport timeout leaves
+the native exit unknown. Re-read the exact waiter process and session and the
+current run or receipt ledger. Preserve a live waiter and the one scheduled
+fallback. If waiter identity is uncertain, report HOLD. Start a bounded wait
+only for pending work with time left and verified absence of an active waiter.
 
 At that check, re-read the PR and the same run attempt. If the head, base, run
 or attempt changed, discard the old checkpoint; do not reuse its result. Never
@@ -71,8 +81,10 @@ integration. It requires no local CLI, worker receipt, or new service.
 
 ### Resume a local implementer handoff
 
-For a native Herdr worker, record the assigned worktree, base SHA, worker and
-attempt ID before stepping away. Have the worker leave a private receipt
+For a native Herdr worker, record the repository, task, assigned worktree,
+base SHA, known HEAD, worker, run ID, ledger and deadline before stepping
+away. While connected, use one `devxkit event wait-receipt` for that identity
+with a timeout within the remaining time. Have the worker leave a private receipt
 outside the checkout; each new attempt writes a new receipt file and never
 overwrites an earlier one. At a bounded scheduled check, read the receipt from that
 worktree using the [worker handoff commands](../events.md#local-worker-handoff).

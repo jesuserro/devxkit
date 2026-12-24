@@ -23,8 +23,13 @@ inferred:
 - active process identity: `pid:starttime` (plus boot id) and its cwd, or
   `null` when no process is running
 - phase and the exact next gate (what evidence closes it)
-- true UTC deadline, scheduled check ID if available, active waiter identity,
+- true UTC deadline, scheduled check ID and `scheduledFor` if available,
+  active waiter process and session identity,
   and for hosted CI the repository, PR, head, base, run ID and attempt
+- before merge, the selected sentinel name, any explicit override and the
+  declared app pin (or unknown), with provenance from committed
+  `.project.toml` or the authoritative workflow/check. Record the revision
+  or check identity and compare the name with the premerge gate JSON.
 - assigned base, reviewed HEAD (full SHAs), unique run ID, private attempt
   directory, receipt path and separate completed check/artifact paths
 - pending tasks and their dependency order
@@ -66,7 +71,19 @@ verify the run ID, attempt and head with `gh run view` before and after
 remaining time. Before yielding with pending work, arrange one durable
 authorized scheduled fallback if available. Keep the original deadline.
 
-On any wake, re-read the checkpoint and current evidence above. If early,
+On any wake, read actual UTC now (for example `date -u +%FT%TZ`) and record
+it beside `scheduledFor` in UTC. Subtract `scheduledFor` from now and retain
+the sign. For example, +295 seconds is 4m55s late and −248 seconds is
+4m08s early. Record missing schedule metadata as unknown. Calculate remaining
+seconds as max(0, deadline minus now) and bound any wait by that time.
+
+A process or session transport timeout leaves the native exit unknown.
+Re-read the exact process, session and ledger or CI state before deciding.
+Only a confirmed native exit 124 means the wait timed out. The task outcome
+still requires fresh evidence. Keep one active waiter and reuse the single
+scheduled fallback. If waiter identity is uncertain, report HOLD.
+
+Re-read the checkpoint and current evidence above. If early,
 preserve the active waiter, worker, CI and artifact. Use the remaining time
 only for an outstanding wait with no active waiter. If late, resume the exact
 gate from current evidence. A still-pending gate past its deadline is HOLD.
