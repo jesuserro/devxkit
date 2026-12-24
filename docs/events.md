@@ -169,6 +169,47 @@ when the `test` run completes. The first feature PR can therefore use its own
 post-merge main sentinel as the pilot. Subscribe before merging and retain
 the marker through completion. The existing `test` workflow supplies the CI.
 
+`hec-wake.yml` is a small `workflow_run` wrapper. It calls the reusable
+`.github/workflows/hec-wake-notify.yml` (`workflow_call` only) with
+`workflow_name: test`. Another repository adopts the same notifier with a
+default-branch wrapper that pins the public workflow to a full merged commit
+SHA, never a branch or tag. `workflow_name` must equal the watched workflow's
+`name:` exactly, including case; for example, `Check` does not match `check`.
+
+```yaml
+name: HEC wake
+
+on:
+  workflow_run:
+    workflows: [Check]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  notify:
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: jesuserro/devxkit/.github/workflows/hec-wake-notify.yml@<full-40-character-merged-sha>
+    with:
+      workflow_name: Check
+```
+
+Do not pass `secrets: inherit` or any secret. The reusable workflow sees the
+caller's repository, `workflow_run` event and automatic `GITHUB_TOKEN`. That
+token is limited to the caller job's `actions: read` and
+`pull-requests: write` on the calling repository only. The notifier reads
+the run and PRs and writes one PR comment through the issues comments API;
+it uses no checkout, repository files or other dependency. The job is
+skipped before a runner starts unless the event is a completed
+`workflow_run` for that workflow from the same repository, on a PR or a
+`main` push. It fails without posting if `GITHUB_REPOSITORY` is not
+`owner/repo` or `workflow_name` is empty, longer than 128 characters or
+contains control characters. The job has a 2-minute timeout. Actions
+expressions compare names case-insensitively, so the script re-checks the
+name exactly against the API run.
+
 The notifier compares the completed event with the current run and uses
 `/commits/{sha}/pulls` for both events. GitHub can return an empty
 `workflow_run.pull_requests` even for an associated PR. The notifier requires
@@ -181,7 +222,7 @@ it; an identical human, missing or wrong-identity copy does not. The line
 uses the run's full SHA and actual conclusion, including failures.
 
 ```text
-DXK-HEC-CI-COMPLETE v1 repo=jesuserro/devxkit pr=<number> run=<id> attempt=<number> head=<sha> event=<pull_request|push> conclusion=<conclusion>
+DXK-HEC-CI-COMPLETE v1 repo=<owner/repo> pr=<number> run=<id> attempt=<number> head=<sha> event=<pull_request|push> conclusion=<conclusion>
 ```
 
 Verify the GitHub Actions sender, PR, run, attempt and SHA. Check the
