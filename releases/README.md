@@ -10,6 +10,7 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
+[DevXKit v1.22.11](v1.22.11.md) makes the CI wake notifier a reusable workflow for other repositories.
 [DevXKit v1.22.10](v1.22.10.md) suppresses a duplicate CI wake only for the authentic GitHub Actions bot comment.
 [DevXKit v1.22.9](v1.22.9.md) documents authorized worker wakes and pilots opt-in CI completion comments.
 [DevXKit v1.22.8](v1.22.8.md) clarifies native preflight and scheduled recovery and reports the selected sentinel before merge.
