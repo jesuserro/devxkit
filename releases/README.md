@@ -10,6 +10,7 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
+[DevXKit v1.22.9](v1.22.9.md) documents authorized worker wakes and pilots opt-in CI completion comments.
 [DevXKit v1.22.8](v1.22.8.md) clarifies native preflight and scheduled recovery and reports the selected sentinel before merge.
 
 [DevXKit v1.22.7](v1.22.7.md) exposes the selected local Playwright import and clarifies linked-worktree and Director handoff evidence.

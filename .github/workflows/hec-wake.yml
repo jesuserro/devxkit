@@ -1,0 +1,83 @@
+---
+name: HEC wake
+
+on:
+  workflow_run:
+    workflows: [test]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      github.repository == 'jesuserro/devxkit' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'pull_request' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      pull-requests: write
+    concurrency:
+      group: hec-wake-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - name: Notify the opted-in PR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=jesuserro/devxkit
+          [[ "$GITHUB_REPOSITORY" == "$repo" ]] || exit 0
+          api="repos/$repo"
+          # shellcheck disable=SC2016
+          id=$(jq -r --arg repo "$repo" '
+            select(.action == "completed" and .repository.full_name == $repo)
+            | .workflow_run.id | numbers | select(. > 0 and . == floor and . < 9007199254740992)
+          ' "$GITHUB_EVENT_PATH")
+          [[ -n "$id" ]] || exit 0
+
+          # shellcheck disable=SC2016
+          run=$(gh api "$api/actions/runs/$id" | jq -r --arg repo "$repo" --slurpfile hook "$GITHUB_EVENT_PATH" '
+            def identity: {id, run_attempt, name, event, status, conclusion, head_sha, head_branch,
+              repository: .repository.full_name, head_repository: .head_repository.full_name};
+            select(identity == ($hook[0].workflow_run | identity))
+            | select(.repository.full_name == $repo and .head_repository.full_name == $repo)
+            | select(.name == "test" and .status == "completed")
+            | select(.event == "pull_request" or (.event == "push" and .head_branch == "main"))
+            | select(.run_attempt | numbers | . > 0 and . == floor and . < 9007199254740992)
+            | select(.head_sha | strings | test("^[0-9a-f]{40}\\z"))
+            | select(.conclusion | strings | test("^(success|failure|cancelled|timed_out|skipped|neutral|action_required|stale|startup_failure)\\z"))
+            | [.run_attempt, .head_sha, .event, .conclusion] | @tsv
+          ')
+          [[ -n "$run" ]] || exit 0
+          IFS=$'\t' read -r attempt sha event conclusion <<< "$run"
+
+          # GitHub can leave workflow_run.pull_requests empty for either event.
+          # shellcheck disable=SC2016
+          match='def eligible: select(.base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo)
+            | select(if $event == "pull_request" then .state == "open" and .head.sha == $sha
+              else .state == "closed" and .merged_at != null and .merge_commit_sha == $sha end);'
+          # shellcheck disable=SC2016
+          pr=$(gh api --paginate --slurp "$api/commits/$sha/pulls" | jq -r \
+            --arg repo "$repo" --arg sha "$sha" --arg event "$event" "$match"'
+            [ .[][] | eligible ] | select(length == 1) | .[0].number
+            | numbers | select(. > 0 and . == floor and . < 9007199254740992)
+          ')
+          [[ -n "$pr" ]] || exit 0
+          # shellcheck disable=SC2016
+          opted_in=$(gh api "$api/pulls/$pr" | jq -r \
+            --arg repo "$repo" --arg sha "$sha" --arg event "$event" --argjson pr "$pr" "$match"'
+            eligible | select(.number == $pr and .merged == ($event == "push"))
+            | .body | strings | contains("<!-- dxk-hec-wake:v1 -->")
+          ')
+          [[ "$opted_in" == true ]] || exit 0
+
+          body="DXK-HEC-CI-COMPLETE v1 repo=$repo pr=$pr run=$id attempt=$attempt head=$sha event=$event conclusion=$conclusion"
+          comments="$api/issues/$pr/comments"
+          # shellcheck disable=SC2016
+          exists=$(gh api --paginate --slurp "$comments" | jq -r --arg body "$body" 'any(.[][]; .body == $body)')
+          [[ "$exists" == false ]] || exit 0
+          gh api --method POST "$comments" -f body="$body" --silent

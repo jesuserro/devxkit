@@ -138,6 +138,58 @@ a scheduled check or timeout alone proves no completion. No remote push, backgro
 execution of receipt contents is involved. Keep the output private. If the
 worker cannot publish, no notice is produced; investigate separately.
 
+## Optional PR comment wakes
+
+Subscribe to top-level comments on the exact repository and PR, including
+bot comments. Record the expected sender, public attempt identity and deadline
+in the private checkpoint. The connector handles PR comments. GitHub Actions
+handles `workflow_run`. Deduplicate by comment ID and attempt. Verify the
+sender and current evidence before acting. Keep one bounded fallback for
+missed or delayed delivery.
+
+**Worker handoff.** Require explicit user approval for a comment on the known
+PR. After the atomic receipt and successful native ledger pass, send one
+agreed signal with public identifiers only. For example, a ready attempt
+could use the following line.
+
+```text
+DXK-HEC-WORKER-READY v1 repo=owner/repo pr=42 task=21 worker=codex run_id=attempt-1
+```
+
+Keep the receipt, paths, logs and secrets private. The worker host must be
+online to send the comment. The Director reads the original receipt and
+ledger, verifies the exact checkout and checks, and applies the independent
+gate. In the worker pilot, the PR comment woke Dot in 7.5 seconds and the
+receipt-to-wake interval was 29 seconds without polling. These are observed
+times for that run.
+
+**DevXKit CI pilot.** Put the exact marker `<!-- dxk-hec-wake:v1 -->` in the
+PR body. GitHub needs `.github/workflows/hec-wake.yml` on the default branch
+when the `test` run completes. The first feature PR can therefore use its own
+post-merge main sentinel as the pilot. Subscribe before merging and retain
+the marker through completion. The existing `test` workflow supplies the CI.
+
+The notifier compares the completed event with the current run and uses
+`/commits/{sha}/pulls` for both events. GitHub can return an empty
+`workflow_run.pull_requests` even for an associated PR. The notifier requires
+one matching same-repository PR targeting `main` and rechecks its current
+state and marker. A `pull_request` needs the exact open PR head. A `push`
+needs the merged PR's exact `merge_commit_sha` on `main`. The notifier checks
+all comment pages for the exact signal before posting. The line uses the
+run's full SHA and actual conclusion, including failures.
+
+```text
+DXK-HEC-CI-COMPLETE v1 repo=jesuserro/devxkit pr=<number> run=<id> attempt=<number> head=<sha> event=<pull_request|push> conclusion=<conclusion>
+```
+
+Verify the GitHub Actions sender, PR, run, attempt and SHA. Check the
+required PR contexts against the exact head and base, then the sentinel at
+the exact merge SHA. The comment grants no publication authority. Keep #78
+open until the real main completion, comment, Director wake and independent
+gate are verified.
+
+## Hosted completion
+
 For hosted completion, use `devxkit delivery gate --pr N --wait --max-attempts 10 --interval 30`
 while connected. On an already-merged PR this can wait for a reported pending
 sentinel at the exact merge SHA within the same budget as required PR checks.

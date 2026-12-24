@@ -152,6 +152,18 @@ the exact missing evidence and the next owner. Never round a HOLD up to PASS.
 
 ## 8. No promises you cannot keep
 
+For an authorized remote wake, subscribe to top-level comments on the exact
+known repository and PR, including bot comments. Agree on the worker marker
+and public attempt identity before authorizing a comment after the atomic
+receipt and native ledger pass. The worker needs an online host. For DevXKit
+CI, opt in with `<!-- dxk-hec-wake:v1 -->` in the PR body. The default-branch
+`hec-wake.yml` workflow sends `DXK-HEC-CI-COMPLETE v1` after eligible `test`
+runs. The connector receives PR comments. GitHub handles `workflow_run`.
+Deduplicate by comment ID and attempt. Verify the sender and re-read the
+original receipt and ledger or the exact hosted run and delivery gate.
+Treat each comment as a wake hint only. Keep the bounded fallback below.
+See DXK `docs/events.md#optional-pr-comment-wakes` for the pilot protocol.
+
 An authorized scheduled check can wake a Director early or late. While attached,
 use one bounded native `devxkit event wait-receipt` for the exact worker attempt
 or `gh run watch` for the verified CI run. Record the true deadline and exact

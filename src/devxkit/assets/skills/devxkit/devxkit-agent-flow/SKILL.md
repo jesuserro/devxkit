@@ -199,6 +199,19 @@ receipt, and `devxkit event run-once --source worker-receipts --receipt
 and bind them to the expected current HEAD. Respect the assignment's stop point. If instructed to leave a diff, stop there;
 do not commit, push or create a PR as a side effect of this recipe.
 
+For an optional remote wake, require explicit user approval to comment on
+the exact known repository and PR. Confirm the Director's subscription to
+that PR's top-level comments, including bots. Only after the atomic receipt
+and successful native ledger processing, send one small comment using the
+agreed marker and public identifiers. For example, use
+`DXK-HEC-WORKER-READY v1 repo=owner/repo pr=42 task=21 worker=codex run_id=attempt-1`
+for a ready attempt. Use the agreed result-specific marker for blocked work.
+Keep paths, secrets, logs and receipt contents private. Deduplicate by
+attempt and exact comment. The original receipt controls the handoff and
+the Director independently verifies the gate. The worker needs its host
+online to send the signal. If delivery fails, report it through the agreed
+bounded fallback. See DXK `docs/events.md#optional-pr-comment-wakes`.
+
 For a committed full validation graph, preview `devxkit ci plan --parallel`
 and run `devxkit ci run --parallel --expected-head SHA` when authorized.
 Check dependencies and all named resource assumptions, including resources
