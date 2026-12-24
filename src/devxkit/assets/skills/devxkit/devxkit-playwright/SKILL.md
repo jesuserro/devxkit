@@ -3,6 +3,7 @@ name: devxkit-playwright
 description: Run browser tests through the DevXKit Docker facade and diagnose compatible local Chromium fallback.
 scope: global
 devxkit_commands:
+  - devxkit playwright select
   - devxkit playwright resolve
   - devxkit playwright doctor
   - devxkit playwright run
@@ -21,42 +22,37 @@ Use synthetic data for Docker probes.
 
 ## Select the browser path before running the bridge
 
-For a JavaScript browser test, first verify the package that the test imports
-inside the intended mounted project and compare its installed version with the
-exact official image tag. The official image supplies browsers and OS
-libraries; the mounted project supplies the JS package. Set `package` below
-to `@playwright/test` if that is what the test imports. Inspect mount and extra
-argument overrides first. This preflight uses the existing wrapper directly,
-without opening a bridge, and refuses image downloads.
+Run from the intended project, before starting a test server or opening a bridge.
 
 ```bash
-# Run from the intended project; preserve explicit mount overrides.
-export PLAYWRIGHT_DOCKER_PROJECT="${PLAYWRIGHT_DOCKER_PROJECT:-$PWD}"
-export PLAYWRIGHT_DOCKER_IMAGE="${PLAYWRIGHT_DOCKER_IMAGE:-mcr.microsoft.com/playwright:v1.60.0-noble}"
-export PLAYWRIGHT_DOCKER_EXTRA_ARGS="${PLAYWRIGHT_DOCKER_EXTRA_ARGS:-} --pull=never"
-package=playwright
-playwright-docker node -e '
-  const [pkg, image] = process.argv.slice(1);
-  const resolved = require.resolve(pkg);
-  const version = require(pkg + "/package.json").version;
-  const tag = /^mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-(?:noble|jammy)$/.exec(image);
-  if (!tag || version !== tag[1]) throw new Error(`Package ${version} does not match ${image}`);
-  console.log(`${resolved}: ${version} matches ${image}`);
-' "$package" "$PLAYWRIGHT_DOCKER_IMAGE"
+devxkit playwright select --package playwright --json
+# For a test importing @playwright/test:
+devxkit playwright select --package @playwright/test --json
+# For private or authenticated targets, skip Docker entirely:
+devxkit playwright select --local-only --json
 ```
 
-Proceed with the JS smoke only after this check exits zero. If resolution
-fails (`MODULE_NOT_FOUND`), the version differs, or the selected image is
-unavailable, use the existing compatible local fallback below or the synthetic
-browser-binary probe with an already available image. Do not start a bridge
-just to discover a missing module. Do not install packages or download browsers
-or images during this selection. Keep the same mount and image settings for
-`run`.
+The selector honors the existing project and image overrides. Docker selection
+requires an already cached official image and an import resolved inside the
+mounted project at the exact image version. The wrapper runs with
+`--pull=never`, no network, and temporary downloads. Selection accepts only
+empty extra arguments or `--pull=never`. Review the configuration before
+reusing it for a test. Keep `--pull=never` for the wrapper command and use
+non-sensitive test data with the bridge.
+
+Local fallback checks the project package first, then an explicitly supplied
+`--package-path /path/to/node_modules/playwright` or the bounded default
+`~/.npm/_npx` cache. It verifies both Chromium executables against the installed
+package metadata, then renders a synthetic document with native Playwright.
+Use the reported absolute import and Node command prefix with the original
+application URL. Only a successful retry for a library-loading failure
+recommends unsetting `LD_LIBRARY_PATH` for that invocation. Use trusted existing
+packages. The result is runtime readiness evidence. Run the application test
+separately. Selection exits 1 when no runtime was verified.
 
 ```bash
 devxkit playwright resolve --url http://127.0.0.1:8000 --json
-devxkit playwright doctor --url http://127.0.0.1:8000 --probe-docker --json
-devxkit playwright run --url http://127.0.0.1:8000 -- node smoke.cjs
+PLAYWRIGHT_DOCKER_EXTRA_ARGS=--pull=never devxkit playwright run --url http://127.0.0.1:8000 -- node smoke.cjs
 ```
 
 For example, `smoke.cjs` can contain:
@@ -67,7 +63,8 @@ const { chromium } = require('playwright');
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    await page.goto(process.env.PLAYWRIGHT_BASE_URL);
+    await page.goto(process.env.PLAYWRIGHT_BASE_URL, { waitUntil: 'load' });
+    await page.getByRole('heading', { name: 'Synthetic smoke' }).waitFor();
     if (await page.title() !== 'Synthetic smoke') throw new Error('Unexpected title');
   } finally {
     await browser.close();
@@ -106,30 +103,12 @@ The browser launch, navigation and assertion establish rendering.
 - Browser failures after reachability: inspect launch dependencies, browser
   version, test output and application assertions.
 
-## Compatible local fallback
+## Changed routes and exact evidence
 
-Use the original loopback URL as `PLAYWRIGHT_BASE_URL`, with no bridge.
-Inspect existing project `node_modules/playwright-core/browsers.json` or
-explicitly known package locations (for example
-`~/.npm/_npx/*/node_modules/playwright-core/browsers.json`). Compare Chromium
-and chromium-headless-shell revisions to the directories under
-`${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}` (or package-local
-`.local-browsers` when the variable is 0). For Python use the installed
-package's driver/package/browsers.json. Match both package and browser revision;
-do not select an arbitrary newest cache directory.
-
-Check the selected executable's shared libraries with `ldd` on Linux and
-perform a real headless navigation using that package. If the project has no
-compatible package/browser pair, report the gap. A known compatible package
-may be addressed directly from a test script by its existing absolute path.
-If the compatible browser fails because inherited `LD_LIBRARY_PATH` selects
-incompatible libraries, compare the selected executable's `ldd` output with
-`env -u LD_LIBRARY_PATH ldd "$CHROMIUM"`. Only for a known compatible installed
-package/browser pair with that conflict, try the scoped invocation
-`env -u LD_LIBRARY_PATH PLAYWRIGHT_BASE_URL=http://127.0.0.1:8000 node smoke.mjs`.
-Use the project's existing package or its explicitly verified import path in
-`smoke.mjs`; launch Chromium, navigate to the synthetic loopback page, assert
-its expected title or DOM marker, and close the browser. Confirm real smoke
-success before using that invocation for the intended test.
-Never scan the filesystem root, install browsers/packages, or change global
-LD_LIBRARY_PATH to recover. Workstation provisioning belongs to the operator.
+Run a targeted browser check of the changed route first during iteration. After
+following a link, wait for the expected URL and the route-specific DOM marker,
+including the final streamed content when relevant. An HTTP checksum verifies
+the full response bytes while browser assertions verify the rendered state.
+Record the route, load/assertion condition, runtime, commands and outcome.
+Seal the exact commit, then run one full browser/public profile smoke when
+required, and retain every required CI check.

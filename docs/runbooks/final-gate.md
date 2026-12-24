@@ -75,3 +75,63 @@ agreed stop boundary.
 
 DevXKit CI: full locked native validation and wheel smoke on PR; lightweight
 sentinel on main. Historical DIL wakeup was removed, not replaced with a no-op.
+
+## Public promotion verification
+
+After an authorized provider-native promotion (for example Vercel) reports
+success, retain its deployment identity and receipt. Poll the canonical
+public `version.json` or another predetermined exact identity document using
+known-good expected and previous SHA-256 values from the reviewed artifacts.
+Poll HTTP 200 bodies explicitly because curl retries do not catch stale
+success responses. Use the canonical URL without cache-busting query strings.
+
+Source this function in the verification shell. Pass the canonical public URL,
+the exact expected lowercase SHA-256, and the previous lowercase SHA-256
+(use an empty string when the previous digest is unknown). For a stable
+identity document this allows five requests of at most five seconds each,
+with 1, 2, 4 and 8 seconds of backoff, for at most 40 seconds of request and
+sleep time.
+
+```bash
+wait_public_identity() (
+  url=${1:?identity URL required}
+  expected=${2:?expected SHA-256 required}
+  previous=${3:-}
+  body=$(mktemp) || exit 1
+  trap 'rm -f -- "$body"' EXIT
+
+  for delay in 1 2 4 8 0; do
+    if status=$(curl -q --silent --show-error --connect-timeout 2 --max-time 5 \
+        --max-filesize 1048576 --output "$body" --write-out '%{http_code}' -- "$url") &&
+        [ "$status" = 200 ]; then
+      digest=$(sha256sum -- "$body") || exit 1
+      digest=${digest%% *}
+      if [ "$digest" = "$expected" ]; then
+        printf 'Canonical identity matched %s\n' "$digest"
+        exit 0
+      fi
+      if [ "$digest" = "$previous" ]; then
+        printf 'Previous artifact %s\n' "$digest" >&2
+      else
+        printf 'HOLD: unexpected artifact %s\n' "$digest" >&2
+        exit 1
+      fi
+    else
+      printf 'Identity unavailable (HTTP %s)\n' "${status:-unknown}" >&2
+    fi
+    if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
+  done
+  printf 'HOLD: canonical identity budget expired\n' >&2
+  exit 1
+)
+```
+
+After the match, fetch the agreed public key routes with bounded curl requests,
+require HTTP 200 and compare each complete response against its reviewed
+SHA-256. Run one targeted browser check of the promoted route. Wait for the
+expected URL and final route DOM to render, especially for streamed pages.
+Use read-only navigation with the project's existing test-analytics
+suppression. Record the identity, expected/observed checksums, route assertions
+and attempt outcome. An expired budget, unexpected artifact, or failed route
+check is HOLD. Preserve the observed evidence for the Director. Cache delay
+does not authorize a second promotion or a destructive recovery action.

@@ -6,12 +6,14 @@ project/download mounts, image selection and command execution. DevXKit discover
 it from PATH (with a `~/.local/bin` fallback); it does not install the wrapper,
 Docker or browsers, or require a WorkstationKit checkout in a consumer project.
 
-From any project directory with a local HTTP service:
+From the intended project directory, select the runtime before starting the server:
 
 ```bash
+devxkit playwright select --json
+
+# Once the local HTTP service is running:
 devxkit playwright resolve --url http://localhost:8000 --json
-devxkit playwright doctor --url http://localhost:8000 --probe-docker --json
-devxkit playwright run --url http://localhost:8000 -- node fetch.js
+PLAYWRIGHT_DOCKER_EXTRA_ARGS=--pull=never devxkit playwright run --url http://localhost:8000 -- node smoke.cjs
 ```
 
 The command in `run` consumes `PLAYWRIGHT_BASE_URL`; it must not hardcode the
@@ -66,21 +68,22 @@ routing evidence; they do not establish live workstation acceptance.
 ## Browser checks and private targets
 
 Load the packaged `devxkit-playwright` skill before choosing a browser path.
-Its first-step executable preflight invokes `playwright-docker` directly with
-`--pull=never`, resolves the exact test import (`playwright` or
-`@playwright/test`) inside the intended `PLAYWRIGHT_DOCKER_PROJECT` mount,
-and compares the installed package version with the selected official
-`PLAYWRIGHT_DOCKER_IMAGE` tag. Run it before `devxkit playwright run` opens a
-bridge. If resolution fails or versions differ, select an existing compatible
-local package/browser pair or use the documented synthetic browser-binary
-probe with an available image. No package, browser or image download is needed.
-The Docker image provides browser binaries and OS dependencies; the project
-must supply a matching Playwright package. A Node fetch does not launch a
-browser. Use the injected URL in the actual browser test configuration.
+Start with `devxkit playwright select --package playwright --json` (or
+`--package @playwright/test`). The preflight uses the existing wrapper with
+`--pull=never` and no network, resolves the test import in the intended
+`PLAYWRIGHT_DOCKER_PROJECT` mount, and compares its installed version with the
+cached official `PLAYWRIGHT_DOCKER_IMAGE` tag. The container runs a resolution
+probe without loading the project package. Selection declines inherited extra
+arguments other than `--pull=never` and uses temporary downloads. It accepts
+no URL and opens no bridge.
 
-The loopback bridge exposes its listener on all host interfaces. Reserve
-Docker bridge tests for synthetic/non-sensitive targets unless the operator
-has explicitly isolated the network. For private or authenticated apps,
-prefer an existing compatible local Chromium with the original loopback
-URL. WorkstationKit supplies the wrapper; no extra wrapper or runtime
-installation is needed.
+Local selection checks the project JS package, then a supplied
+`--package-path` or existing packages under the default npm npx cache
+(up to 128 cache directory entries). It checks the package's Chromium and
+headless-shell revisions and executable paths and requires a bounded native
+smoke using a synthetic data URL. Use the reported import and command prefix.
+Selection exits 1 if no runtime is verified. For private or authenticated
+targets use `--local-only` and run the actual test with the original URL.
+Docker readiness establishes package resolution and version compatibility.
+Local readiness also establishes synthetic rendering. Run the intended
+application test for route and DOM evidence.

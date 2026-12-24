@@ -117,3 +117,16 @@ uv tool install --constraints constraints.txt .
 - Do not use GitHub MCP, force-push, delete or rewrite a published tag, or
   create follow-up commits after tagging. The only deletion is the authorized
   compare-and-swap replacement of one unpublished rejected local tag.
+
+## Verify a public promotion
+
+For a deployment promotion authorized by the project, use the provider's
+native promotion command, such as Vercel's. After it reports success, run the
+bounded public identity and checksum procedure in the
+[final gate runbook](https://github.com/jesuserro/devxkit/blob/main/docs/runbooks/final-gate.md#public-promotion-verification).
+An HTTP 200 can still serve the old artifact. Once the canonical identity
+matches, verify exact public key-route checksums and run one targeted browser
+check, waiting for the expected loaded DOM. Use public read-only probes and
+the project's existing test-analytics suppression. A failed budget is HOLD.
+Keep the provider success evidence and the observed identities for review,
+and issue no repeat promotion based on propagation delay.
