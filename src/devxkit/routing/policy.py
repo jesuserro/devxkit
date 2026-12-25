@@ -24,6 +24,7 @@ COMPLEXITIES = ("low", "medium", "high")
 BILLING = ("subscription", "metered")
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")
 _CAPABILITY_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+CURSOR_ACP = "cursor-acp"
 _CANDIDATE_KEYS = {
     "provider",
     "model",
@@ -33,6 +34,7 @@ _CANDIDATE_KEYS = {
     "priority",
     "allow_unverified_quota",
     "cost_authorized",
+    "transport",
 }
 
 
@@ -50,6 +52,7 @@ class Candidate:
     priority: int
     allow_unverified_quota: bool
     cost_authorized: bool
+    transport: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +102,15 @@ def _candidate(raw: Any, index: int) -> Candidate:
     priority = raw.get("priority", 100)
     if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 10000:
         raise PolicyError(f"{where}.priority must be an integer 0..10000")
+    transport = raw.get("transport")
+    if "transport" in raw:
+        if transport != CURSOR_ACP:
+            raise PolicyError(f"{where}.transport must be {CURSOR_ACP!r} when declared")
+        if provider != "cursor" or model != "auto" or billing != "subscription":
+            raise PolicyError(
+                f"{where}.transport {CURSOR_ACP} requires provider cursor, "
+                "model auto and billing subscription"
+            )
     return Candidate(
         provider=provider,
         model=model,
@@ -108,6 +120,7 @@ def _candidate(raw: Any, index: int) -> Candidate:
         priority=priority,
         allow_unverified_quota=_bool(raw, "allow_unverified_quota", False, where),
         cost_authorized=_bool(raw, "cost_authorized", False, where),
+        transport=transport if transport == CURSOR_ACP else None,
     )
 
 
