@@ -13,10 +13,12 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from devxkit.agent.observability import ProcFS
 from devxkit.main import app
+from devxkit.routing import reservation
 from devxkit.routing.policy import PolicyError, parse_policy
 from devxkit.routing.selection import select_route
-from tests.test_routing import ALL_CLI, POLICY_TOML, UNKNOWN, fresh, policy, route
+from tests.test_routing import ALL_CLI, POLICY_TOML, UNKNOWN, FakeProc, fresh, policy, route
 
 cli = CliRunner()
 
@@ -259,6 +261,9 @@ def test_cli_plan_cursor_acp_is_read_only_and_emits_exact_transport(
     nxt = data["operator_next"]
     assert nxt["launched"] is False
     assert nxt["worktree"] == str(wt)
+    assert nxt["preflight"] == "devxkit agent preflight --local-only --json"
+    assert nxt["launcher_check"] == "wsk-cursor-agent --check must PASS before launch"
+    assert nxt["path_lookup_is_identity"] is False
     assert nxt["agent_command"] == "wsk-cursor-agent acp --trust"
     assert nxt["model"] == "Auto"
     assert nxt["acp_model"] == "default[]"
@@ -310,4 +315,96 @@ def test_cli_plan_missing_acp_tool_excludes_without_writes(
     assert "acpx_not_installed" in data["excluded"][0]["reasons"]
     assert data["launch_plan"]["launched"] is False
     assert "operator_next" not in data
+    assert not state.exists()
+
+
+def _acp_plan(
+    tmp_path: Path,
+    wt: Path,
+    state: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    worktree: Path | None = None,
+) -> dict:
+    stub_which(monkeypatch, {"cursor-agent", "acpx", "wsk-cursor-agent"})
+    pol = tmp_path / "policy.toml"
+    pol.write_text(ACP_POLICY)
+    inventory = tmp_path / "inv.json"
+    write_inventory(inventory, fresh())
+    result = cli.invoke(app, plan_args(pol, worktree or wt, state, inventory))
+    data = json.loads(result.stdout)
+    data["_exit"] = result.exit_code
+    return data
+
+
+def _assert_blocked_acp(data: dict, reason: str) -> None:
+    assert data["_exit"] == 0, data
+    assert data["selected"]["transport"] == "cursor-acp"
+    assert data["selected"]["acp_model"] == "default[]"
+    assert data["ranked"][0]["transport"] == "cursor-acp"
+    assert data["launch_plan"]["recommendation"] == "do_not_launch"
+    assert reason in data["launch_plan"]["reasons"]
+    assert data["launch_plan"]["launched"] is False
+    assert "operator_next" not in data
+
+
+def test_cli_plan_omits_operator_next_when_worktree_reserved(
+    tmp_path: Path, wt: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state" / "routing"
+    proc = FakeProc(tmp_path / "proc")
+    monkeypatch.setattr("devxkit.routing.cli._procfs", lambda: proc.fs)
+    proc.add(500, agent="cursor-agent", cwd=wt)
+    reservation.claim(
+        wt,
+        state,
+        acp_policy(),
+        proc.fs,
+        task=122513,
+        worker="cursor-1",
+        provider="cursor",
+        model="auto",
+        pid=500,
+        expected_head=git(wt, "rev-parse", "HEAD"),
+        confirm=True,
+    )
+    before = (state / reservation.worktree_identity(wt)["key"] / "reservation.json").read_bytes()
+    data = _acp_plan(tmp_path, wt, state, monkeypatch)
+    _assert_blocked_acp(data, "worktree_already_reserved")
+    after = (state / reservation.worktree_identity(wt)["key"] / "reservation.json").read_bytes()
+    assert after == before
+
+
+def test_cli_plan_omits_operator_next_when_another_agent_is_present(
+    tmp_path: Path, wt: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    proc = FakeProc(tmp_path / "proc")
+    monkeypatch.setattr("devxkit.routing.cli._procfs", lambda: proc.fs)
+    proc.add(500, agent="cursor-agent", cwd=wt)
+    data = _acp_plan(tmp_path, wt, state, monkeypatch)
+    _assert_blocked_acp(data, "agent_process_present")
+    assert not state.exists()
+
+
+def test_cli_plan_omits_operator_next_when_procfs_unavailable(
+    tmp_path: Path, wt: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = ProcFS(str(tmp_path / "missing-proc"), uid=os.getuid(), clk_tck=100)
+    monkeypatch.setattr("devxkit.routing.cli._procfs", lambda: gone)
+    state = tmp_path / "state"
+    data = _acp_plan(tmp_path, wt, state, monkeypatch)
+    _assert_blocked_acp(data, "process_evidence_unknown")
+    assert not state.exists()
+
+
+def test_cli_plan_omits_operator_next_when_worktree_is_not_root(
+    tmp_path: Path, wt: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nested = wt / "nested"
+    nested.mkdir()
+    state = tmp_path / "state"
+    data = _acp_plan(tmp_path, wt, state, monkeypatch, worktree=nested)
+    _assert_blocked_acp(data, "ownership_unknown")
+    assert data["ownership"]["unavailable"] == ["not_a_worktree_root"]
     assert not state.exists()

@@ -58,6 +58,8 @@ def _acp_operator_next(worktree: Path, selected: dict[str, Any]) -> dict[str, An
         "launched": False,
         "worktree": str(worktree),
         "preflight": "devxkit agent preflight --local-only --json",
+        "launcher_check": "wsk-cursor-agent --check must PASS before launch",
+        "path_lookup_is_identity": False,
         "agent_command": ACP_AGENT_COMMAND,
         "model": ACP_MODEL_LABEL,
         "acp_model": ACP_MODEL,
@@ -376,7 +378,7 @@ def plan_command(
     }
     if acp_declared:
         payload["transport_tools"] = transport_tools
-    if isinstance(selected, dict) and selected.get("transport") == CURSOR_ACP:
+    if not blockers and isinstance(selected, dict) and selected.get("transport") == CURSOR_ACP:
         payload["operator_next"] = _acp_operator_next(worktree_path, selected)
     if json_output:
         echo_json(payload)

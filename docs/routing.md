@@ -58,17 +58,25 @@ Declared `auto` is mapped in read-only plan metadata to ACP model
 shell, and executes no provider command. PATH checks cover `acpx`,
 `wsk-cursor-agent` and `cursor-agent` by lookup only; a missing tool excludes
 the candidate with `acpx_not_installed`, `wsk_cursor_agent_not_installed` or
-`cli_not_installed`. Cursor still requires explicit `cost_authorized = true`.
+`cli_not_installed`. PATH lookup is not process identity. Cursor still
+requires explicit `cost_authorized = true`.
 ACP ranking requires a fresh verified quota snapshot; stale or unknown quota
 is `quota_unverified` even if `allow_unverified_quota` is set, and an
 exhausted fresh window is `quota_exhausted`. `fallback` stays `null`.
 Cursor subscription billing remains the costly/manual backend; there is no
 paid or metered fallback.
 
-When an ACP candidate is selected, `operator_next` is bounded operator
-metadata, not a command DevXKit runs:
+When an ACP candidate is selected **and** `launch_plan.recommendation` is
+`launch`, `operator_next` is bounded operator metadata, not a command
+DevXKit runs. If the recommendation is `do_not_launch` (reservation, live
+other agent, unreadable process evidence, or a path that is not the exact
+worktree root), the plan keeps `selected`, `ranked` and transport evidence
+and omits `operator_next` entirely.
 
-1. `devxkit agent preflight --local-only --json` in the exact worktree.
+1. `devxkit agent preflight --local-only --json` in the exact worktree, then
+   `wsk-cursor-agent --check` must report PASS before any launch. See the
+   WorkstationKit runbook
+   [herdr-native-agents.md](https://github.com/jesuserro/workstationkit/blob/main/docs/runbooks/herdr-native-agents.md).
 2. Native `acpx` session new/status in that worktree, confirming the actual
    `agentCommand` (`wsk-cursor-agent acp --trust`) and explicit model Auto
    (`default[]`).
