@@ -6,6 +6,7 @@ import copy
 import json
 import stat
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -101,19 +102,30 @@ def test_cursor_windows_distinct_and_spend_not_quota() -> None:
     assert judge_quota(cursor)["headroom"] == 85
 
 
-def test_cached_reading_uses_refreshed_at() -> None:
+def test_cached_reading_uses_nested_state_refreshed_at() -> None:
+    # Real quota-axi 0.1.67 cache shape: reused/refreshedAt live inside state.
     doc = _doc()
-    doc["providers"][0].update(reused=True, refreshedAt=_iso(NOW - 60))
+    state = {
+        "status": "fresh",
+        "stale": False,
+        "refreshedAt": _iso(NOW - 60).replace("Z", ".670Z"),
+        "reused": True,
+    }
+    doc["providers"][0]["state"] = state
     claude = _norm(doc)["claude"]
-    assert claude["reused"] is True and claude["observed_at"] == _iso(NOW - 60).replace(
-        ".000", ""
-    ).replace("+00:00", "Z")
+    assert claude["reused"] is True and claude["observed_at"] == _iso(NOW - 60)
     assert claude["windows"][0]["freshness"] == "fresh"
-    doc["providers"][0]["refreshedAt"] = _iso(NOW - 4000)
+    # Top-level reused/refreshedAt are not the contract and are ignored.
+    top = _doc()
+    top["providers"][0].update(reused=True, refreshedAt=_iso(NOW - 4000))
+    assert _norm(top)["claude"]["reused"] is False
+    state["refreshedAt"] = _iso(NOW - 4000)
     assert all(w["freshness"] == "stale" for w in _norm(doc)["claude"]["windows"])
-    doc["providers"][0].pop("refreshedAt")
+    state.pop("refreshedAt")
+    assert _norm(doc)["claude"]["status"] == "unknown"  # reused without timestamp
+    state["refreshedAt"] = "garbage"
     assert _norm(doc)["claude"]["status"] == "unknown"
-    doc["providers"][0]["refreshedAt"] = _iso(NOW + 600)
+    state["refreshedAt"] = _iso(NOW + 600)
     assert _norm(doc)["claude"]["status"] == "unknown"
 
 
@@ -286,6 +298,11 @@ def test_inventory_precedence_native_and_explicit_claude(
     assert by["codex"]["source"] == "native"
     assert "statusline" in by["claude"]["source"]
     assert by["cursor"]["status"] == "available" and payload["quota_axi"] is True
+    assert "delegates to existing vendor authentication" in payload["effects"]
+    assert "no credential read" not in payload["effects"]
+    assert q.build_inventory(root=None, now=NOW, providers=("cursor",))["effects"] == (
+        q._NOT_A_MODEL_CALL
+    )
 
     # Native Codex unavailable -> quota-axi fills it; failing quota-axi keeps native.
     seen.clear()
@@ -299,6 +316,54 @@ def test_inventory_precedence_native_and_explicit_claude(
     assert quota["status"] == "unknown" and quota["quota_axi_reason"] == "boom"
 
 
+@pytest.mark.parametrize(
+    "native",
+    [
+        {"status": "available", "ordinary_usage_allowed": False, "windows": []},
+        {"status": "available", "rate_limit_reached_type": "primary", "windows": []},
+        {"status": "unknown", "ordinary_usage_allowed": False, "windows": []},
+        {"status": "error", "rate_limit_reached_type": "secondary", "windows": []},
+    ],
+)
+def test_codex_explicit_rejection_is_never_substituted(
+    monkeypatch: pytest.MonkeyPatch, native: dict
+) -> None:
+    seen: list[tuple[str, ...]] = []
+
+    def fake_probe(providers, **_):
+        seen.append(providers)
+        return _norm(_doc(), providers)
+
+    monkeypatch.setattr(q, "probe_codex", lambda **_: native)
+    monkeypatch.setattr(axi, "probe_quota_axi", fake_probe)
+    quota = q.build_inventory(root=None, now=NOW, quota_axi=True, providers=("codex",))[
+        "providers"
+    ][0]["quota"]
+    assert seen == [()] and quota is native
+    if native.get("ordinary_usage_allowed") is False:
+        assert judge_quota(quota)["state"] == "exhausted"
+
+
+def test_post_subprocess_time_used_when_now_not_fixed(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = iter([NOW, NOW + 30, NOW + 30, NOW + 30])
+    monkeypatch.setattr(q.time, "time", lambda: next(clock))
+    monkeypatch.setattr(q, "probe_codex", lambda **_: {"status": "unknown", "windows": []})
+    received: list[object] = []
+
+    def fake_probe(providers, *, now, **_):
+        received.append(now)
+        # External generatedAt 20s after DevXKit started: valid against real time.
+        return axi.normalize_quota_axi(
+            _doc(generated=NOW + 20), providers, now=NOW + 30, stale_after=1800
+        )
+
+    monkeypatch.setattr(axi, "probe_quota_axi", fake_probe)
+    payload = q.build_inventory(root=None, quota_axi=True, providers=("cursor",))
+    assert received == [None]
+    assert payload["generated_at"] == q._iso(NOW + 30)
+    assert payload["providers"][0]["quota"]["status"] == "available"
+
+
 def test_cli_flag_and_route_plan_quota_file_cost_policy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -306,8 +371,8 @@ def test_cli_flag_and_route_plan_quota_file_cost_policy(
     monkeypatch.setattr(
         axi,
         "probe_quota_axi",
-        lambda p, *, stale_after, now, **_: axi.normalize_quota_axi(
-            _doc(generated=now - 10), p, now=now, stale_after=stale_after
+        lambda p, *, stale_after, **_: axi.normalize_quota_axi(
+            _doc(generated=time.time() - 10), p, now=time.time(), stale_after=stale_after
         ),
     )
     monkeypatch.chdir(tmp_path)

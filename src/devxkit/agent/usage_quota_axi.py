@@ -177,17 +177,18 @@ def _normalize_entry(
 ) -> dict[str, Any]:
     if entry.get("notSetUp") is True:
         return _unknown("quota-axi reports the provider as not set up")
-    reused = entry.get("reused") is True
+    # quota-axi 0.1.67 nests ``reused``/``refreshedAt`` inside ``state``.
+    raw_state = entry.get("state")
+    state: dict[str, Any] = raw_state if isinstance(raw_state, dict) else {}
+    reused = state.get("reused") is True
     observed = generated
-    if reused or "refreshedAt" in entry:
-        refreshed = parse_timestamp(entry.get("refreshedAt"))
+    if reused or "refreshedAt" in state:
+        refreshed = parse_timestamp(state.get("refreshedAt"))
         if refreshed is None:
             return _unknown("quota-axi reused reading has no valid refreshedAt")
         if refreshed > now + FUTURE_TOLERANCE_SECONDS or refreshed > generated + 1:
             return _unknown("quota-axi refreshedAt is in the future")
         observed = refreshed
-    raw_state = entry.get("state")
-    state: dict[str, Any] = raw_state if isinstance(raw_state, dict) else {}
     provider_fresh = state.get("status") == "fresh" and state.get("stale") is False
     provider_stale = state.get("stale") is True or now - observed > stale_after
     raw_windows = entry.get("windows")

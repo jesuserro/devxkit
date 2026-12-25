@@ -326,7 +326,9 @@ unless the operator opts in to quota-axi below.
 `devxkit agent usage quota --quota-axi` opts in to exactly one bounded call
 (`--timeout`) to an already-installed `quota-axi` CLI:
 `quota-axi --provider <list> --no-credential-refresh --json --max-age 90s`.
-Without the flag quota-axi is never called and the output is unchanged.
+Without the flag quota-axi is never called and the output is unchanged. With
+it, `effects` states that quota-axi delegates to existing vendor
+authentication without credential refresh.
 DevXKit never installs it and never passes `--allow-claude-inference`,
 `--allow-keychain-prompt` or `--full`.
 
@@ -338,7 +340,9 @@ variable is removed from the child environment), so a fixture is never read
 as live data.
 
 Precedence: native Codex `app-server` first (quota-axi only fills Codex when
-the native probe is not `available`); explicit `--claude-statusline` or
+the native probe is `unknown` or `error`; an explicit rejection such as
+`ordinary_usage_allowed: false` or `rate_limit_reached_type` is never
+replaced); explicit `--claude-statusline` or
 `--claude-log` first for Claude; Cursor and OpenCode Go come from quota-axi.
 A missing binary is `unknown`; a timeout, non-zero exit, oversized or non-JSON
 output is `error`.
@@ -356,7 +360,8 @@ Normalization accepts only `schemaVersion` 5 and allowlisted windows
 Cursor `spend_limit` and `grok_bot` are not implementation-model quota: they
 appear only by id in `excluded_windows` and never change the routing cost
 policy. `observed_at` is the document `generatedAt`, or the provider's
-`refreshedAt` when the reading was reused (`reused: true`). Unsupported
+`state.refreshedAt` when the reading was reused (`state.reused: true`);
+freshness is judged against the time after the call returns. Unsupported
 schema, missing or offset-less timestamps, a future `generatedAt` or
 `refreshedAt`, a reused reading without `refreshedAt`, several lanes for one
 provider, `notSetUp`, and a missing, duplicated or malformed allowlisted

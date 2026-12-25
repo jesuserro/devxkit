@@ -45,6 +45,10 @@ _RUN_BACKENDS = {
     "claude": (),
 }
 _NOT_A_MODEL_CALL = "no model turn, no credential read, no scraping"
+_QUOTA_AXI_EFFECTS = (
+    "no model turn, no scraping; DevXKit reads no credentials; opt-in quota-axi "
+    "delegates to existing vendor authentication without credential refresh"
+)
 
 
 def _iso(epoch: float) -> str:
@@ -517,6 +521,15 @@ def run_history(root: Path | None, providers_backends: tuple[str, ...], days: in
 # ---------------------------------------------------------------- Aggregation
 
 
+def _codex_fallback_allowed(native: dict[str, Any]) -> bool:
+    """Only an unknown/error native Codex result without a rejection may be filled."""
+    return (
+        native.get("status") in ("unknown", "error")
+        and native.get("ordinary_usage_allowed") is not False
+        and not native.get("rate_limit_reached_type")
+    )
+
+
 def build_inventory(
     *,
     providers: tuple[str, ...] = PROVIDERS,
@@ -532,7 +545,8 @@ def build_inventory(
     generated = time.time() if now is None else now
     entries: list[dict[str, Any]] = []
     # Native sources keep precedence; quota-axi (opt-in) fills only the rest
-    # with a single bounded call.
+    # with a single bounded call. Codex falls back only when native is
+    # unknown/error, never over an explicit rejection.
     codex_native: dict[str, Any] = (
         probe_codex(timeout=timeout, stale_after=stale_after) if "codex" in providers else {}
     )
@@ -543,11 +557,13 @@ def build_inventory(
         wanted = tuple(
             p
             for p in providers
-            if (p == "codex" and codex_native.get("status") != "available")
+            if (p == "codex" and _codex_fallback_allowed(codex_native))
             or (p == "claude" and claude_statusline is None and claude_log is None)
             or p in ("cursor", "opencode")
         )
-        axi = probe_quota_axi(wanted, timeout=timeout, stale_after=stale_after, now=generated)
+        axi = probe_quota_axi(wanted, timeout=timeout, stale_after=stale_after, now=now)
+        # Judge against the time after the subprocesses unless ``now`` is fixed.
+        generated = time.time() if now is None else now
     for provider in providers:
         history: dict[str, Any] = {}
         estimated_cost: dict[str, Any] | None = None
@@ -555,7 +571,7 @@ def build_inventory(
         if provider == "codex":
             quota = codex_native
             if "codex" in axi:
-                if axi["codex"]["status"] == "available":
+                if axi["codex"]["status"] == "available" and _codex_fallback_allowed(codex_native):
                     quota = axi["codex"]
                 else:
                     quota = {**codex_native, "quota_axi_reason": axi["codex"].get("reason")}
@@ -607,7 +623,7 @@ def build_inventory(
         "generator": QUOTA_GENERATOR,
         "generated_at": _iso(generated),
         "read_only": True,
-        "effects": _NOT_A_MODEL_CALL,
+        "effects": _QUOTA_AXI_EFFECTS if quota_axi else _NOT_A_MODEL_CALL,
         "stale_after_seconds": stale_after,
         "providers": entries,
     } | ({"quota_axi": True} if quota_axi else {})
