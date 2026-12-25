@@ -17,8 +17,15 @@ from devxkit.agent.observability import ProcFS
 from devxkit.output import JSON_OUTPUT_OPTION, echo_json
 
 from . import procs, reservation
-from .policy import COMPLEXITIES, PROVIDERS, PolicyError, RoutingPolicy, load_policy
-from .selection import CLI_COMMAND, PLAN_SCHEMA_VERSION, select_route
+from .policy import COMPLEXITIES, CURSOR_ACP, PROVIDERS, PolicyError, RoutingPolicy, load_policy
+from .selection import (
+    ACP_MODEL,
+    ACP_MODEL_LABEL,
+    ACP_TOOLS,
+    CLI_COMMAND,
+    PLAN_SCHEMA_VERSION,
+    select_route,
+)
 
 app = typer.Typer(
     help="Evidence-driven route plan and explicit worktree ownership; launches nothing.",
@@ -33,10 +40,43 @@ PLAN_CLAIM = (
     "launches nothing, creates no reservation and is not a claim of task success."
 )
 LAUNCH_NEXT = "start the chosen worker explicitly, then `devxkit route claim --pid PID --confirm`"
+ACP_LAUNCH_NEXT = (
+    "DXK launches nothing. Operator uses native acpx in the exact worktree, then claims "
+    "only if ProcFS proves the live claimant; otherwise HOLD"
+)
 SELECTION_VS_OWNERSHIP = (
     "selection ranks a declared candidate; it grants no ownership: the worktree is owned "
     "only by an explicit `devxkit route claim` reservation for a verified live worker"
 )
+ACP_AGENT_COMMAND = "wsk-cursor-agent acp --trust"
+
+
+def _acp_operator_next(worktree: Path, selected: dict[str, Any]) -> dict[str, Any]:
+    """Bounded operator metadata. Constants only; never a shell command to run."""
+    return {
+        "transport": CURSOR_ACP,
+        "launched": False,
+        "worktree": str(worktree),
+        "preflight": "devxkit agent preflight --local-only --json",
+        "agent_command": ACP_AGENT_COMMAND,
+        "model": ACP_MODEL_LABEL,
+        "acp_model": ACP_MODEL,
+        "session_new": "native acpx sessions new in the exact worktree",
+        "session_status": "read native acpx status and the actual agentCommand",
+        "prompt": "native acpx prompt",
+        "status": "native acpx status",
+        "close": "native acpx sessions close",
+        "wait_receipt": "devxkit event wait-receipt",
+        "receipt_ledger": "same worker-receipts ledger",
+        "herdr_native_status": "not claimed",
+        "billing": selected["billing"],
+        "cost_authorized": True,
+        "fallback": None,
+        "ownership": (
+            "HOLD unless ProcFS proves the live claimant; ACP session JSON is not process identity"
+        ),
+    }
+
 
 WorktreeOption = Annotated[
     Path | None, typer.Option("--worktree", help="Exact worktree root (default: cwd).")
@@ -251,6 +291,15 @@ def plan_command(
     for provider in providers:
         found = shutil.which(CLI_COMMAND[provider])
         cli_evidence[provider] = {"installed": found is not None, "path": found}
+    acp_declared = any(candidate.transport == CURSOR_ACP for candidate in declared.candidates)
+    transport_tools: dict[str, str | None] = {}
+    tools_view: dict[str, bool] | None = None
+    if acp_declared:
+        tools_view = {}
+        for name in ACP_TOOLS:
+            found = shutil.which(name)
+            transport_tools[name] = found
+            tools_view[name] = found is not None
     quota: dict[str, dict[str, Any] | None]
     if quota_file is not None:
         quota = _read_quota_file(quota_file, stale_after)
@@ -268,7 +317,12 @@ def plan_command(
     capabilities = frozenset(capability or [])
     cli_view = {p: {"installed": v["installed"]} for p, v in cli_evidence.items()}
     plan = select_route(
-        declared, complexity=complexity, capabilities=capabilities, cli=cli_view, quota=quota
+        declared,
+        complexity=complexity,
+        capabilities=capabilities,
+        cli=cli_view,
+        quota=quota,
+        tools=tools_view,
     )
     # Selection and ownership stay separate, and the plan never recommends
     # launching against evidence it cannot verify: a live reservation, an
@@ -279,8 +333,10 @@ def plan_command(
     if not procfs.available():
         blockers.append("process_evidence_unknown")
     ownership: dict[str, Any]
+    worktree_path = root
     try:
         wt = reservation.worktree_identity(root)
+        worktree_path = Path(wt["path"])
         base = state_dir or reservation.default_state_base()
         existing = reservation.read_reservation(base, wt["key"])
         ownership = {
@@ -304,6 +360,9 @@ def plan_command(
         "selection_vs_ownership": SELECTION_VS_OWNERSHIP,
         "next": f"do not launch: {', '.join(blockers)}" if blockers else LAUNCH_NEXT,
     }
+    selected = plan["selected"]
+    if not blockers and isinstance(selected, dict) and selected.get("transport") == CURSOR_ACP:
+        launch_plan["next"] = ACP_LAUNCH_NEXT
     payload = {
         "schema_version": PLAN_SCHEMA_VERSION,
         "generator": "devxkit route plan",
@@ -315,13 +374,20 @@ def plan_command(
         "ownership": ownership,
         **plan,
     }
+    if acp_declared:
+        payload["transport_tools"] = transport_tools
+    if isinstance(selected, dict) and selected.get("transport") == CURSOR_ACP:
+        payload["operator_next"] = _acp_operator_next(worktree_path, selected)
     if json_output:
         echo_json(payload)
     else:
         typer.echo(f"Route plan (read-only): complexity={complexity}")
         selected = plan["selected"]
         typer.echo(
-            f"  selected: {selected['provider']}/{selected['model']} [{selected['tier']}]"
+            (
+                f"  selected: {selected['provider']}/{selected['model']} [{selected['tier']}]"
+                + (f" transport={selected['transport']}" if selected.get("transport") else "")
+            )
             if selected
             else "  selected: none (no fallback)"
         )

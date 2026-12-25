@@ -33,6 +33,7 @@ max_complexity = "high"        # low | medium | high
 priority = 20                  # lower is preferred; default 100
 allow_unverified_quota = true  # opt in to ranking on stale/unknown quota
 # cost_authorized = true       # explicit cost policy; absent by default
+# transport = "cursor-acp"     # opt-in; only cursor / auto / subscription
 ```
 
 Claude and OpenCode Go are routable by this declaration alone; they do not
@@ -43,6 +44,44 @@ an explicit `cost_authorized = true`. `metered` billing is excluded under
 `subscription_only`, and otherwise also needs `cost_authorized`. No API-key
 variable is read, there is no paid fallback, and Cursor is never launched or
 opened (no IDE).
+
+## Opt-in Cursor ACP transport
+
+A candidate may declare `transport = "cursor-acp"` only for
+`provider = "cursor"`, `model = "auto"` and `billing = "subscription"`. Any
+other combination is a policy refusal. Candidates without `transport` keep the
+previous plan: `cursor-agent` PATH lookup only, no ACP metadata, and ordinary
+selection is unchanged.
+
+Declared `auto` is mapped in read-only plan metadata to ACP model
+`default[]` (label Auto). The plan still launches nothing, interpolates no
+shell, and executes no provider command. PATH checks cover `acpx`,
+`wsk-cursor-agent` and `cursor-agent` by lookup only; a missing tool excludes
+the candidate with `acpx_not_installed`, `wsk_cursor_agent_not_installed` or
+`cli_not_installed`. Cursor still requires explicit `cost_authorized = true`.
+ACP ranking requires a fresh verified quota snapshot; stale or unknown quota
+is `quota_unverified` even if `allow_unverified_quota` is set, and an
+exhausted fresh window is `quota_exhausted`. `fallback` stays `null`.
+Cursor subscription billing remains the costly/manual backend; there is no
+paid or metered fallback.
+
+When an ACP candidate is selected, `operator_next` is bounded operator
+metadata, not a command DevXKit runs:
+
+1. `devxkit agent preflight --local-only --json` in the exact worktree.
+2. Native `acpx` session new/status in that worktree, confirming the actual
+   `agentCommand` (`wsk-cursor-agent acp --trust`) and explicit model Auto
+   (`default[]`).
+3. Native `acpx` prompt, status and close. Session JSON is local ACP
+   evidence, not native Herdr status and not process identity.
+4. The same worker-receipt ledger: `devxkit event wait-receipt` after an
+   atomic owner-only receipt.
+
+`route claim` is unchanged. Ownership still needs a live ProcFS claimant
+classified from the real executable, with cwd equal to the worktree. ACP
+session JSON, a fabricated process or a textual `codex` label cannot prove
+the claimant. If the real claimant cannot be proven, the outcome is HOLD
+and the existing process evidence is shown; there is no parallel claim path.
 
 ## `route plan`
 
@@ -55,7 +94,8 @@ devxkit route plan [--complexity low|medium|high] [--capability NAME]...
 Evidence, all read-only and bounded:
 
 - **Installed native CLI**: `PATH` lookup of `codex`, `claude`, `opencode`,
-  `cursor-agent`. Nothing is executed to check.
+  `cursor-agent`. An opt-in `transport = "cursor-acp"` candidate also looks
+  up `acpx` and `wsk-cursor-agent`. Nothing is executed to check.
 - **Quota snapshot**: the existing `usage_quota` probes
   (`devxkit agent usage quota`), which run no model turn, read no credentials
   and scrape nothing; or a saved `usage quota --json` via `--quota-file`
@@ -82,10 +122,11 @@ Ranking is deterministic: `(verified before unverified, priority,
 more headroom, provider, model)`. Every excluded candidate lists its reasons
 (`quota_exhausted`, `quota_unverified`, `cost_policy_required`,
 `paid_billing_not_allowed`, `complexity_above_ceiling`,
-`capability_missing:X`, `cli_not_installed`). `selected` is `null` and
-`fallback` is always `null` when nothing qualifies: there is no automatic or
-paid fallback, and alternatives in `ranked` are for the Director's explicit
-choice. Exit `0` when a route exists, `1` when none.
+`capability_missing:X`, `cli_not_installed`, and for the opt-in Cursor ACP
+transport `acpx_not_installed` / `wsk_cursor_agent_not_installed`).
+`selected` is `null` and `fallback` is always `null` when nothing qualifies:
+there is no automatic or paid fallback, and alternatives in `ranked` are for
+the Director's explicit choice. Exit `0` when a route exists, `1` when none.
 
 `launch_plan` keeps selection and ownership separate: it reports
 `launched: false`, `reservation_created: false`, an explicit
@@ -195,5 +236,10 @@ exact gate. Preserve any active waiter, worker, CI run or artifact.
   whose cwd is the worktree; a writer started from another cwd or user is not
   seen, and an agent whose recorded process cannot be read yields HOLD.
 - Quota for Claude is status-only from an explicit stream-json log and cannot
-  be `verified`; OpenCode Go and Cursor expose no credential-free quota source,
-  so they stay `unverified`.
+  be `verified`. Native probes still leave OpenCode Go and Cursor `unverified`
+  without another source. Issue [#37](https://github.com/jesuserro/devxkit/issues/37)
+  is now an opt-in: `devxkit agent usage quota --quota-axi` can supply those
+  windows, and `route plan --quota-file` can consume the saved inventory.
+  `route plan` itself never calls quota-axi. Without that opt-in, OpenCode Go
+  and Cursor stay `unverified`. Cursor ACP ranking still requires a fresh
+  verified snapshot.

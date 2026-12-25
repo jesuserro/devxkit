@@ -10,6 +10,7 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
+[DevXKit v1.22.13](v1.22.13.md) adds an opt-in Cursor ACP transport to `route plan`.
 [DevXKit v1.22.12](v1.22.12.md) adds an opt-in `--quota-axi` source to `agent usage quota`.
 [DevXKit v1.22.11](v1.22.11.md) makes the CI wake notifier a reusable workflow for other repositories.
 [DevXKit v1.22.10](v1.22.10.md) suppresses a duplicate CI wake only for the authentic GitHub Actions bot comment.

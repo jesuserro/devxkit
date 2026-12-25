@@ -21,7 +21,7 @@ from typing import Any
 
 from devxkit.agent.backends import DEFAULT_BACKEND_DEFINITIONS
 
-from .policy import Candidate, RoutingPolicy, complexity_rank
+from .policy import CURSOR_ACP, Candidate, RoutingPolicy, complexity_rank
 
 PLAN_SCHEMA_VERSION = 1
 CLI_COMMAND = {
@@ -30,6 +30,9 @@ CLI_COMMAND = {
     "opencode": "opencode",
     "cursor": "cursor-agent",
 }
+ACP_TOOLS = ("acpx", "wsk-cursor-agent")
+ACP_MODEL = "default[]"
+ACP_MODEL_LABEL = "Auto"
 _REJECTED = {"rejected", "blocked", "exhausted", "denied"}
 
 
@@ -100,6 +103,7 @@ def _exclusion(
     capabilities: frozenset[str],
     cli: dict[str, Any],
     quota_judgement: dict[str, Any],
+    tools: dict[str, bool] | None = None,
 ) -> list[str]:
     """Return every exclusion reason (empty list means eligible), in fixed order."""
     reasons: list[str] = []
@@ -117,12 +121,30 @@ def _exclusion(
         reasons.append("capability_missing:" + ",".join(missing))
     if not cli.get("installed"):
         reasons.append("cli_not_installed")
+    if candidate.transport == CURSOR_ACP:
+        present = tools or {}
+        if not present.get("acpx"):
+            reasons.append("acpx_not_installed")
+        if not present.get("wsk-cursor-agent"):
+            reasons.append("wsk_cursor_agent_not_installed")
     state = quota_judgement["state"]
     if state == "exhausted":
         reasons.append("quota_exhausted")
-    elif state == "unverified" and not candidate.allow_unverified_quota:
+    elif state == "unverified" and (
+        candidate.transport == CURSOR_ACP or not candidate.allow_unverified_quota
+    ):
         reasons.append("quota_unverified")
     return list(dict.fromkeys(reasons))
+
+
+def _transport_fields(candidate: Candidate) -> dict[str, str]:
+    if candidate.transport != CURSOR_ACP:
+        return {}
+    return {
+        "transport": CURSOR_ACP,
+        "acp_model": ACP_MODEL,
+        "acp_model_label": ACP_MODEL_LABEL,
+    }
 
 
 def select_route(
@@ -132,6 +154,7 @@ def select_route(
     capabilities: frozenset[str],
     cli: dict[str, dict[str, Any]],
     quota: dict[str, dict[str, Any] | None],
+    tools: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Return the deterministic plan; ``selected`` is ``None`` when nothing qualifies."""
     ranked: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
@@ -139,7 +162,9 @@ def select_route(
     for candidate in policy.candidates:
         provider_cli = cli.get(candidate.provider, {"installed": False})
         judgement = judge_quota(quota.get(candidate.provider))
-        reasons = _exclusion(candidate, policy, complexity, capabilities, provider_cli, judgement)
+        reasons = _exclusion(
+            candidate, policy, complexity, capabilities, provider_cli, judgement, tools
+        )
         entry: dict[str, Any] = {
             "provider": candidate.provider,
             "model": candidate.model,
@@ -151,6 +176,7 @@ def select_route(
                 "reason": judgement["reason"],
                 "headroom_percent": judgement["headroom"],
             },
+            **_transport_fields(candidate),
         }
         if reasons:
             entry["reasons"] = reasons
