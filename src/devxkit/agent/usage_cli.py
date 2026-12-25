@@ -209,6 +209,18 @@ def usage_quota_command(
         int,
         typer.Option("--stale-after", min=1, help="Seconds after which a snapshot is stale."),
     ] = DEFAULT_STALE_AFTER_SECONDS,
+    quota_axi: Annotated[
+        bool,
+        typer.Option(
+            "--quota-axi",
+            help=(
+                "Opt in to one bounded call to an already-installed quota-axi "
+                "(--no-credential-refresh --json --max-age 90s) for quotas without "
+                "a native source. quota-axi delegates to existing vendor auth; "
+                "DevXKit reads no credentials and installs nothing."
+            ),
+        ),
+    ] = False,
     json_output: JSON_OUTPUT_OPTION = False,
 ) -> None:
     """Read-only provider quota, history, context and estimated-cost inventory.
@@ -230,6 +242,7 @@ def usage_quota_command(
         timeout=timeout,
         stale_after=stale_after,
         root=root,
+        quota_axi=quota_axi,
     )
     if json_output:
         echo_json(payload)

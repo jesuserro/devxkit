@@ -45,6 +45,10 @@ _RUN_BACKENDS = {
     "claude": (),
 }
 _NOT_A_MODEL_CALL = "no model turn, no credential read, no scraping"
+_QUOTA_AXI_EFFECTS = (
+    "no model turn, no scraping; DevXKit reads no credentials; opt-in quota-axi "
+    "delegates to existing vendor authentication without credential refresh"
+)
 
 
 def _iso(epoch: float) -> str:
@@ -517,6 +521,15 @@ def run_history(root: Path | None, providers_backends: tuple[str, ...], days: in
 # ---------------------------------------------------------------- Aggregation
 
 
+def _codex_fallback_allowed(native: dict[str, Any]) -> bool:
+    """Only an unknown/error native Codex result without a rejection may be filled."""
+    return (
+        native.get("status") in ("unknown", "error")
+        and native.get("ordinary_usage_allowed") is not False
+        and not native.get("rate_limit_reached_type")
+    )
+
+
 def build_inventory(
     *,
     providers: tuple[str, ...] = PROVIDERS,
@@ -527,15 +540,41 @@ def build_inventory(
     stale_after: int = DEFAULT_STALE_AFTER_SECONDS,
     root: Path | None = None,
     now: float | None = None,
+    quota_axi: bool = False,
 ) -> dict[str, Any]:
     generated = time.time() if now is None else now
     entries: list[dict[str, Any]] = []
+    # Native sources keep precedence; quota-axi (opt-in) fills only the rest
+    # with a single bounded call. Codex falls back only when native is
+    # unknown/error, never over an explicit rejection.
+    codex_native: dict[str, Any] = (
+        probe_codex(timeout=timeout, stale_after=stale_after) if "codex" in providers else {}
+    )
+    axi: dict[str, dict[str, Any]] = {}
+    if quota_axi:
+        from .usage_quota_axi import probe_quota_axi
+
+        wanted = tuple(
+            p
+            for p in providers
+            if (p == "codex" and _codex_fallback_allowed(codex_native))
+            or (p == "claude" and claude_statusline is None and claude_log is None)
+            or p in ("cursor", "opencode")
+        )
+        axi = probe_quota_axi(wanted, timeout=timeout, stale_after=stale_after, now=now)
+        # Judge against the time after the subprocesses unless ``now`` is fixed.
+        generated = time.time() if now is None else now
     for provider in providers:
         history: dict[str, Any] = {}
         estimated_cost: dict[str, Any] | None = None
         context = _unknown("no supported credential-free context source")
         if provider == "codex":
-            quota = probe_codex(timeout=timeout, stale_after=stale_after)
+            quota = codex_native
+            if "codex" in axi:
+                if axi["codex"]["status"] == "available" and _codex_fallback_allowed(codex_native):
+                    quota = axi["codex"]
+                else:
+                    quota = {**codex_native, "quota_axi_reason": axi["codex"].get("reason")}
         elif provider == "claude":
             if claude_statusline is not None:
                 quota = probe_claude_statusline(
@@ -543,6 +582,8 @@ def build_inventory(
                 )
             elif claude_log is not None:
                 quota = probe_claude_log(claude_log, now=generated, stale_after=stale_after)
+            elif "claude" in axi:
+                quota = axi["claude"]
             else:
                 quota = _unknown(
                     "no explicit statusline snapshot (--claude-statusline) or stream-json "
@@ -551,7 +592,7 @@ def build_inventory(
                     windows=[],
                 )
         elif provider == "opencode":
-            quota = _unknown(
+            quota = axi.get("opencode") or _unknown(
                 "OpenCode Go usage requires an explicit authorized credential; "
                 "native auth stores are never read",
                 source=None,
@@ -562,7 +603,7 @@ def build_inventory(
             if native is None:
                 history["native_reason"] = native_reason
         else:
-            quota = _unknown(
+            quota = axi.get("cursor") or _unknown(
                 "no documented Cursor CLI quota source (about/status report plan, not usage)",
                 source=None,
                 windows=[],
@@ -582,10 +623,10 @@ def build_inventory(
         "generator": QUOTA_GENERATOR,
         "generated_at": _iso(generated),
         "read_only": True,
-        "effects": _NOT_A_MODEL_CALL,
+        "effects": _QUOTA_AXI_EFFECTS if quota_axi else _NOT_A_MODEL_CALL,
         "stale_after_seconds": stale_after,
         "providers": entries,
-    }
+    } | ({"quota_axi": True} if quota_axi else {})
 
 
 def render_inventory(payload: dict[str, Any]) -> str:
@@ -611,6 +652,8 @@ def render_inventory(payload: dict[str, Any]) -> str:
                     f"overage {window['overage_status'] or 'unknown'}, "
                     f"resets {window['resets_at'] or 'unknown'} [{window['freshness']}]"
                 )
+        if quota.get("excluded_windows"):
+            lines.append(f"  excluded (not model quota): {', '.join(quota['excluded_windows'])}")
         if quota.get("ordinary_usage_allowed") is not None:
             lines.append(f"  ordinary usage allowed: {quota['ordinary_usage_allowed']}")
         for label, record in entry["history"].items():

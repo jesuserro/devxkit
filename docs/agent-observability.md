@@ -318,4 +318,63 @@ not read third-party usage caches such as a Herdr agent-usage
 `~/.claude/statusline/.usage-cache.json`; their schema and upstream source are not
 documented here. OpenCode Go
 subscription usage has no documented read-only CLI source (`opencode stats` is
-historical tokens and an estimated cost, not quota), so it stays `unknown`.
+historical tokens and an estimated cost, not quota), so it stays `unknown`
+unless the operator opts in to quota-axi below.
+
+### Optional quota-axi source (`--quota-axi`)
+
+`devxkit agent usage quota --quota-axi` opts in to exactly one bounded call
+(`--timeout`) to an already-installed `quota-axi` CLI:
+`quota-axi --provider <list> --no-credential-refresh --json --max-age 90s`.
+Without the flag quota-axi is never called and the output is unchanged. With
+it, `effects` states that quota-axi delegates to existing vendor
+authentication without credential refresh.
+DevXKit never installs it and never passes `--allow-claude-inference`,
+`--allow-keychain-prompt` or `--full`.
+
+Authentication boundary: quota-axi is an external tool that delegates to the
+existing vendor authentication of the CLIs it reports on (it may read their
+local sessions). DevXKit itself reads no credentials or secrets, requests no
+credential refresh and never forwards a `QUOTA_AXI_SNAPSHOT` fixture (the
+variable is removed from the child environment), so a fixture is never read
+as live data.
+
+Precedence: native Codex `app-server` first (quota-axi only fills Codex when
+the native probe is `unknown` or `error`; an explicit rejection such as
+`ordinary_usage_allowed: false` or `rate_limit_reached_type` is never
+replaced); explicit `--claude-statusline` or
+`--claude-log` first for Claude; Cursor and OpenCode Go come from quota-axi.
+A missing binary is `unknown`; a timeout, non-zero exit, oversized or non-JSON
+output is `error`.
+
+Normalization accepts only `schemaVersion` 5 and allowlisted windows
+(`percentRemaining` 0–100 and `resetsAt` with an explicit offset):
+
+| Provider | Windows |
+|----------|---------|
+| Claude | `five_hour` (300 min), `seven_day` (10080 min) |
+| Codex | `five_hour` (300 min), `weekly` (10080 min) |
+| Cursor | `included_usage`, `auto_usage`, `api_usage` (monthly; not equivalent, each carries its own `scope`) |
+| OpenCode Go | `rolling` (duration not reported), `weekly`, `monthly` |
+
+Cursor `spend_limit` and `grok_bot` are not implementation-model quota: they
+appear only by id in `excluded_windows` and never change the routing cost
+policy. `observed_at` is the document `generatedAt`, or the provider's
+`state.refreshedAt` when the reading was reused (`state.reused: true`);
+freshness is judged against the time after the call returns. Unsupported
+schema, missing or offset-less timestamps, a future `generatedAt` or
+`refreshedAt`, a reused reading without `refreshedAt`, several lanes for one
+provider, `notSetUp`, and a missing, duplicated or malformed allowlisted
+window make the provider `unknown`. A window is `fresh` only when quota-axi
+reports the provider fresh, the observation is within `--stale-after` and the
+reset is still in the future; otherwise `stale` or `unknown`. Account keys,
+locators, plans, pace and spend amounts are never emitted.
+
+When `route plan --quota-file` reads a saved inventory, an entry from this
+source is also judged by its own `observed_at`: missing, malformed, future or
+older than `--stale-after` makes it `unknown`, even if the file's
+`generated_at` is fresh. Other sources and the cost policy are unchanged.
+
+For routing, save the inventory and pass it explicitly:
+`devxkit agent usage quota --quota-axi --json > quota.json` then
+`devxkit route plan --quota-file quota.json`.
