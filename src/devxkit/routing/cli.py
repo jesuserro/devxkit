@@ -12,7 +12,7 @@ from typing import Annotated, Any
 
 import typer
 
-from devxkit.agent import usage_quota
+from devxkit.agent import usage_quota, usage_quota_axi
 from devxkit.agent.observability import ProcFS
 from devxkit.output import JSON_OUTPUT_OPTION, echo_json
 
@@ -121,6 +121,34 @@ def _reevaluate_reset_epochs(quota: dict[str, Any], now: float) -> dict[str, Any
     return quota
 
 
+def _check_quota_axi_observed(quota: dict[str, Any], now: float, stale_after: int) -> dict:
+    """An opt-in quota-axi entry is judged by its own ``observed_at``.
+
+    A reused quota-axi reading can be older than the inventory's
+    ``generated_at``; a missing, malformed, future or stale ``observed_at``
+    makes that entry unknown. Other sources are unchanged.
+    """
+    if quota.get("source") != usage_quota_axi.SOURCE:
+        return quota
+    observed = quota.get("observed_at")
+    stamp = None
+    if isinstance(observed, str):
+        try:
+            stamp = datetime.strptime(observed, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        except ValueError:
+            stamp = None
+    reason = None
+    if stamp is None:
+        reason = "quota-axi observed_at missing or malformed"
+    elif stamp.timestamp() > now + usage_quota_axi.FUTURE_TOLERANCE_SECONDS:
+        reason = "quota-axi observed_at is in the future"
+    elif now - stamp.timestamp() > stale_after:
+        reason = "quota-axi observed_at is older than --stale-after"
+    if reason is None:
+        return quota
+    return {"status": "unknown", "source": quota["source"], "reason": reason, "windows": []}
+
+
 def _read_quota_file(path: Path, stale_after: int) -> dict[str, dict[str, Any] | None]:
     """Load a saved quota inventory, or reject the file with an explicit usage error.
 
@@ -179,6 +207,7 @@ def _read_quota_file(path: Path, stale_after: int) -> dict[str, dict[str, Any] |
                 "windows": [],
             }
         else:
+            quota = _check_quota_axi_observed(quota, now, stale_after)
             quota = _reevaluate_reset_epochs(quota, now)
         out[provider] = quota
     return out

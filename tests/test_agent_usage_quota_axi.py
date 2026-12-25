@@ -178,7 +178,9 @@ def test_provider_level_negative_cases() -> None:
     assert _norm(doc)["claude"]["status"] == "unknown"
 
 
-@pytest.mark.parametrize("bad", [None, "90", -1, 101, float("nan"), True])
+@pytest.mark.parametrize(
+    "bad", [None, "90", -1, 101, float("nan"), float("inf"), True, 10**400, -(10**400)]
+)
 def test_malformed_percent_is_never_invented(bad: object) -> None:
     doc = _doc()
     doc["providers"][0]["windows"][1]["percentRemaining"] = bad
@@ -417,3 +419,71 @@ def test_cli_flag_and_route_plan_quota_file_cost_policy(
     data = json.loads(plan.stdout)
     assert data["selected"] is None, plan.stdout
     assert "cost_policy_required" in json.dumps(data)
+
+
+def _route_with_saved(tmp_path: Path, quota: dict, stale_after: str) -> dict:
+    import subprocess
+
+    inventory = tmp_path / "inv.json"
+    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    inventory.write_text(
+        json.dumps({"generated_at": stamp, "providers": [{"provider": "codex", "quota": quota}]})
+    )
+    policy = tmp_path / "policy.toml"
+    policy.write_text(
+        "[devxkit.routing]\nschema_version = 1\nsubscription_only = true\n\n"
+        '[[devxkit.routing.candidates]]\nprovider = "codex"\nmodel = "gpt-x"\n'
+        'billing = "subscription"\ncapabilities = ["implement"]\n'
+        'max_complexity = "high"\npriority = 10\n'
+    )
+    wt = tmp_path / "wt"
+    wt.mkdir(exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(wt)], check=True)
+    result = CliRunner().invoke(
+        app,
+        [
+            "route", "plan", "--policy", str(policy), "--quota-file", str(inventory),
+            "--worktree", str(wt), "--capability", "implement",
+            "--stale-after", stale_after, "--json",
+        ],
+    )  # fmt: skip
+    assert result.exit_code in (0, 1), result.output
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("observed_offset", "fragment"),
+    [
+        (-120, "older than --stale-after"),  # generated_at fresh, reused reading expired
+        (None, "missing or malformed"),
+        ("bad", "missing or malformed"),
+        (3600, "in the future"),
+    ],
+)
+def test_saved_quota_axi_entry_checks_its_own_observed_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, observed_offset: object, fragment: str
+) -> None:
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    (tmp_path / "codex").write_text("#!/bin/sh\n")
+    (tmp_path / "codex").chmod(0o755)
+    now = time.time()
+    quota = axi.normalize_quota_axi(_doc(generated=now), ("codex",), now=now, stale_after=1800)[
+        "codex"
+    ]
+    quota["windows"] = [
+        {**w, "resets_at_epoch": int(now) + 3600, "freshness": "fresh"} for w in quota["windows"]
+    ]
+    fresh = _route_with_saved(tmp_path, dict(quota), "60")
+    assert fresh["selected"]["provider"] == "codex"
+    if observed_offset is None:
+        quota.pop("observed_at")
+    elif observed_offset == "bad":
+        quota["observed_at"] = "yesterday"
+    else:
+        assert isinstance(observed_offset, int)
+        quota["observed_at"] = datetime.fromtimestamp(now + observed_offset, tz=UTC).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+    data = _route_with_saved(tmp_path, quota, "60")
+    assert data["selected"] is None
+    assert fragment in json.dumps(data)

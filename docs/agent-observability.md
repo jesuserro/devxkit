@@ -370,6 +370,11 @@ reports the provider fresh, the observation is within `--stale-after` and the
 reset is still in the future; otherwise `stale` or `unknown`. Account keys,
 locators, plans, pace and spend amounts are never emitted.
 
+When `route plan --quota-file` reads a saved inventory, an entry from this
+source is also judged by its own `observed_at`: missing, malformed, future or
+older than `--stale-after` makes it `unknown`, even if the file's
+`generated_at` is fresh. Other sources and the cost policy are unchanged.
+
 For routing, save the inventory and pass it explicitly:
 `devxkit agent usage quota --quota-axi --json > quota.json` then
 `devxkit route plan --quota-file quota.json`.

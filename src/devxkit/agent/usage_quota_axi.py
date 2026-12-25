@@ -14,7 +14,6 @@ from anything but a valid ``percentRemaining``.
 from __future__ import annotations
 
 import json
-import math
 import os
 import shutil
 import subprocess
@@ -87,10 +86,10 @@ def parse_timestamp(value: Any) -> float | None:
 def _remaining(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
-    if not math.isfinite(number) or not 0 <= number <= 100:
+    # Range-check before float(): a huge int would overflow; NaN/inf fail here.
+    if not 0 <= value <= 100:
         return None
-    return number
+    return float(value)
 
 
 def run_quota_axi(
