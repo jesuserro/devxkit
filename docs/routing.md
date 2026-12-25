@@ -59,6 +59,8 @@ Evidence, all read-only and bounded:
 - **Quota snapshot**: the existing `usage_quota` probes
   (`devxkit agent usage quota`), which run no model turn, read no credentials
   and scrape nothing; or a saved `usage quota --json` via `--quota-file`
+  (including an opt-in `usage quota --quota-axi --json`; `route plan` itself
+  never calls quota-axi)
   (regular file, 1 MiB). A saved file is evidence, so it is validated at read
   time: malformed data is an explicit usage error, a `generated_at` in the
   future is rejected, a missing or invalid `generated_at` and files older

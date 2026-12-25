@@ -29,7 +29,7 @@ devxkit agent usage history
 devxkit agent usage totals
 devxkit agent usage export --format json
 devxkit agent usage export --format csv
-devxkit agent usage quota [--provider codex|claude|opencode|cursor] [--claude-statusline PATH] [--claude-log PATH] [--days N] [--json]
+devxkit agent usage quota [--provider codex|claude|opencode|cursor] [--claude-statusline PATH] [--claude-log PATH] [--quota-axi] [--days N] [--json]
 ```
 
 `quota` is a read-only inventory (`schema_version: 1`) that keeps four facts apart:
@@ -38,7 +38,12 @@ provider quota windows (`used_percent`, derived `percent_remaining`, explicit
 cost. Sources: Codex native `app-server` `account/rateLimits/read` (no model turn);
 Claude `rate_limit_event` status from an explicit stream-json log only (status, no
 percentage); OpenCode `stats --json` history/estimate (quota unknown); Cursor
-unknown. Unsupported is `unknown`, never guessed. See `docs/agent-observability.md`.
+unknown. Opt-in `--quota-axi` makes one bounded call to an installed quota-axi
+(`--no-credential-refresh --json --max-age 90s`) for Claude (without explicit
+statusline/log), Cursor, OpenCode Go and Codex only when native is unavailable;
+it delegates to existing vendor auth, DevXKit reads no secrets. Cursor
+`spend_limit`/`grok_bot` are excluded, never model quota. Unsupported is
+`unknown`, never guessed. See `docs/agent-observability.md`.
 
 Filtered examples:
 
