@@ -22,12 +22,26 @@ reported push permission, and the remote default branch tip with bounded GET
 requests. The permission is evidence for the GitHub CLI account. Git transport
 credentials and branch rules are separate. A failed or malformed API read
 leaves the affected check unknown unless GitHub explicitly rejects
-authentication. The history check examines raw author and committer addresses
-for up to 1,000 commits reachable from local HEAD beyond the observed default
-branch tip. A missing tip object, shallow checkout, or larger range makes
-complete history evidence unavailable. This scope covers prospective delivery
-of HEAD to origin. A different remote, source ref or multi-ref push needs its
-own review.
+authentication.
+
+For a GitHub origin, both modes check raw author and committer addresses for
+up to 1,000 commits reachable from HEAD beyond the default branch tip.
+Without a verified GitHub tip, preflight uses cached `origin/HEAD` or
+`origin/main`. These refs can be stale. With neither, it checks HEAD alone
+and leaves history unknown. The topic branch's upstream can be missing or
+stale after a rebase. The report identifies the base source and the roles
+that need review. A missing tip object, shallow checkout or larger range
+limits coverage. Review other remotes, source refs and multi-ref pushes
+separately.
+
+After a rebase or cherry-pick, rerun preflight from the linked worktree.
+Git can preserve the original author and record a new committer. A temporary
+override can expire while the recorded address stays in the commit.
+If either role needs review, verify the approved GitHub noreply identity
+and confirm which commits are unpublished. With operator approval, record
+`git rev-parse 'HEAD^{tree}'` before correcting only those unpublished
+identities. Repeat the command afterward and require an exact hash match.
+Rerun preflight before pushing.
 
 A GitHub noreply address in a documented format passes the address exposure
 check. An ordinary address could be private and yields unknown. Missing or

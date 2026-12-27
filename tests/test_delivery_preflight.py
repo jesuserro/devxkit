@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from devxkit.delivery.cli import app
 from devxkit.delivery.preflight import Verdict, build_delivery_preflight
+from devxkit.main import app as devxkit
 
 NOREPLY = "123+octocat@users.noreply.github.com"
 PRIVATE = "sensitive@example.invalid"
@@ -136,6 +137,8 @@ def test_earlier_commit_with_private_email_is_unknown(repo, monkeypatch):
     assert report.verdict == Verdict.UNKNOWN
     assert report.author.gh007.verdict == Verdict.PASS
     assert report.history.reason == "possible_private_historical_email"
+    assert report.history_roles == ("author",)
+    assert report.history_base == "github_default_branch"
     assert report.commits_examined == 2
 
 
@@ -173,6 +176,89 @@ def test_default_is_offline_and_unknown(repo, github, monkeypatch):
     result = CliRunner().invoke(app, ["preflight"])
     assert result.exit_code == 2
     assert "Delivery preflight: UNKNOWN" in result.output
+    assert not github.exists()
+
+
+@pytest.mark.parametrize("stale_upstream", [False, True])
+def test_linked_worktree_rebase_identity(repo, github, tmp_path, monkeypatch, stale_upstream):
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-b", "topic", str(linked))
+    (linked / "change").write_text("content")
+    git(linked, "add", "change")
+    git(linked, "commit", "-m", "topic")
+    if stale_upstream:
+        git(repo, "update-ref", "refs/remotes/origin/topic", "topic")
+        git(linked, "branch", "--set-upstream-to=origin/topic")
+    git(repo, "commit", "--allow-empty", "-m", "advance main")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    monkeypatch.chdir(linked)
+    with monkeypatch.context() as scoped:
+        scoped.setenv("GIT_COMMITTER_EMAIL", PRIVATE)
+        git(linked, "rebase", "main")
+        assert build_delivery_preflight(linked).committer.gh007.reason == "possible_private_email"
+
+    before = git(linked, "rev-parse", "HEAD")
+    tree = git(linked, "rev-parse", "HEAD^{tree}")
+    assert git(linked, "show", "-s", "--format=%ae %ce", "HEAD") == f"{NOREPLY} {PRIVATE}"
+    runner = CliRunner()
+    result = runner.invoke(devxkit, ["delivery", "preflight", "--json"])
+    assert result.exit_code == 2
+    assert PRIVATE not in result.output and NOREPLY not in result.output
+    payload = json.loads(result.output)
+    assert (
+        payload["author"]["gh007"]["verdict"] == payload["committer"]["gh007"]["verdict"] == "pass"
+    )
+    assert payload["commits_examined"] == 1
+    assert payload["history_base"] == "cached_origin"
+    assert payload["history"]["reason"] == "possible_private_historical_email"
+    assert payload["history_roles"] == ["committer"]
+    assert "unpublished" in payload["remediation"]
+    text = runner.invoke(devxkit, ["delivery", "preflight"])
+    assert "unpublished" in text.output and PRIVATE not in text.output
+    assert git(linked, "rev-parse", "HEAD") == before
+    assert not github.exists()
+
+    git(linked, "commit", "--amend", "--no-edit", "--reset-author")
+    assert git(linked, "rev-parse", "HEAD") != before
+    assert git(linked, "rev-parse", "HEAD^{tree}") == tree
+    assert build_delivery_preflight(linked).history.verdict == Verdict.PASS
+
+
+def test_cherry_pick_without_cached_base(repo, monkeypatch):
+    git(repo, "switch", "-c", "source")
+    with monkeypatch.context() as scoped:
+        scoped.setenv("GIT_AUTHOR_EMAIL", PRIVATE)
+        git(repo, "commit", "--allow-empty", "-m", "source")
+    git(repo, "switch", "-c", "topic", "main")
+    git(repo, "cherry-pick", "--allow-empty", "source")
+    report = build_delivery_preflight(repo)
+    assert report.author.gh007.verdict == Verdict.PASS
+    assert report.committer.gh007.verdict == Verdict.PASS
+    assert report.history_roles == ("author",)
+    assert report.history_base == "head_only"
+    assert report.commits_examined == 1
+    assert PRIVATE not in repr(report)
+
+
+def test_offline_history_uses_cached_main_without_origin_head(repo, monkeypatch):
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    with monkeypatch.context() as scoped:
+        scoped.setenv("GIT_AUTHOR_EMAIL", PRIVATE)
+        git(repo, "commit", "--allow-empty", "-m", "older")
+    git(repo, "commit", "--allow-empty", "-m", "tip")
+    report = build_delivery_preflight(repo)
+    assert report.history_roles == ("author",)
+    assert report.commits_examined == 2
+    assert report.verdict == Verdict.UNKNOWN
+
+
+def test_non_github_remote_skips_history_and_account(repo, github):
+    git(repo, "remote", "set-url", "origin", "git@example.invalid:org/repo.git")
+    report = build_delivery_preflight(repo, query_github=True)
+    assert report.verdict == Verdict.HOLD
+    assert report.account is None and report.remediation is None
+    assert report.commits_examined == 0
     assert not github.exists()
 
 
