@@ -11,7 +11,8 @@ discovered (no scan, no GitNexus registry scope) and DevXKit ships no host paths
 
 Resolution: `--inventory PATH` > `$DEVXKIT_REPOS_FILE` >
 `${XDG_CONFIG_HOME:-~/.config}/devxkit/repos.toml`. A missing or invalid file is
-a usage error (exit 2).
+a usage error (exit 2). Pass `--inventory PATH` when the default file is not
+the intended inventory.
 
 ```toml
 schema_version = 1
@@ -103,7 +104,13 @@ usage/inventory, `3` any refusal or blocked index.
 **Missing index policy:** refresh never initializes an index. Historical
 Dotfiles `gnx-refresh-if-stale.sh` behavior rebuilt a missing index; DevXKit
 requires a separate, explicit `devxkit gitnexus analyze` in the selected
-repository (or a future documented opt-in, not implemented).
+repository (or a future documented opt-in, not implemented). Initial indexing
+of a newly inventoried canonical checkout is a separate authorized task.
+
+GitNexus graph navigation is useful after exact canonical freshness for the
+assigned base. It is not sole completeness evidence: an exact index can omit
+callers, including tests. Confirm callers and edit risk with `rg` and focused
+tests. See [operational flow](runbooks/operational-flow.md#code-intelligence).
 
 ### Timeout and process safety
 

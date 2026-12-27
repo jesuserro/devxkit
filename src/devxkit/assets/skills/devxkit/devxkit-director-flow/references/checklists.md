@@ -5,6 +5,7 @@
 - [ ] Tasks listed with dependencies; first wave write-sets proven disjoint
 - [ ] Per task: repo, base SHA, branch, worktree, writer, allowed paths, stop point
 - [ ] Agent availability verified or recorded as unknown; no paid fallback
+- [ ] Installed code-intelligence tools discovered; not required on every task
 - [ ] No Cursor IDE, no implicit second agent, bridge or watcher
 
 ## Dispatch

@@ -191,6 +191,9 @@ bytes without changing the workstation catalog.
 - [GitNexus cross-project operations](docs/gitnexus-operations.md): explicit
   repository inventory, `devxkit gitnexus status --all` and explicit
   `devxkit gitnexus refresh --repo NAME | --all` with per-index concurrency.
+- [Operational flow](docs/runbooks/operational-flow.md): current multi-agent
+  workflow and code-intelligence tool choice (`rg`, GitNexus, Serena,
+  ast-grep, Context7).
 - [Read-only cross-verification](docs/cross-verification.md) compares exact CI,
   database and deployment identities using existing Director connectors or
   authorized native tools. It is a checklist, not a new integration.

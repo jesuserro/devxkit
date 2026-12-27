@@ -29,11 +29,13 @@ MCP_HINTS: dict[str, McpHint] = {
             "current library and framework documentation",
             "APIs whose behavior or version may have changed",
             "upstream documentation",
+            "on demand after local version sources do not answer",
         ),
         "not_for": (
             "facts about this repository's actual code",
             "repository structural analysis and cross-file impact",
             "local symbol and reference operations",
+            "the first lookup for an installed package version",
         ),
     },
     "dagster": {
@@ -74,8 +76,14 @@ MCP_HINTS: dict[str, McpHint] = {
         ),
     },
     "gitnexus": {
-        "use_when": ("repository graph, structural impact, and cross-file flows",),
-        "not_for": ("precise LSP symbol operations",),
+        "use_when": (
+            "repository graph, structural impact, and cross-file flows",
+            "architecture and blast-radius navigation after exact canonical index freshness",
+        ),
+        "not_for": (
+            "precise LSP symbol operations",
+            "sole completeness evidence for callers, tests or edit risk",
+        ),
     },
     "serena": {
         "use_when": (
@@ -84,6 +92,7 @@ MCP_HINTS: dict[str, McpHint] = {
             "symbol-aware rename and refactoring",
             "code and symbol overview without reading whole files",
             "targeted semantic exploration",
+            "when symbol identity matters across files",
         ),
         "not_for": (
             "repository-wide structural impact analysis",

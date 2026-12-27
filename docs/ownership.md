@@ -64,6 +64,14 @@ Project-local state belongs to the consumer repository: `.project.toml`,
 context output. DevXKit provides contracts and templates but does not silently
 materialize workstation configuration.
 
+Code-intelligence tools follow the same split. WorkstationKit owns
+installation, pins, launchers and MCP client configuration for GitNexus,
+Serena, Context7, `rg` and ast-grep. DevXKit owns portable policy, docs,
+skills, the capability catalog and read-only status such as
+`devxkit gitnexus status` and `devxkit serena status`. Declared catalog
+intent, native client discovery and observed tool calls are separate
+evidence. See [operational flow](runbooks/operational-flow.md#code-intelligence).
+
 Reusable `devxkit-*` skill sources are package-owned under
 `src/devxkit/assets/skills/devxkit/`. `devxkit skills install` copies them to the standard
 user catalog only when explicitly invoked, while `devxkit skills export PATH`

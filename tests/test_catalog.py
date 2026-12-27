@@ -71,6 +71,26 @@ def test_devxkit_agent_flow_skill_is_generalized_beyond_codex() -> None:
     assert "quota" in content
     assert "running != busy" in content or "running" in content
     assert "opcode" in content or "open-code" in content or "json tool events" in content
+    for phrase in ("rg", "gitnexus", "serena", "ast-grep", "context7"):
+        assert phrase in content
+
+
+def test_packaged_code_intelligence_guidance_is_discoverable() -> None:
+    from devxkit.assets import skills_root
+
+    root = skills_root() / "devxkit"
+    agent_flow = (root / "devxkit-agent-flow" / "SKILL.md").read_text(encoding="utf-8").lower()
+    director = (root / "devxkit-director-flow" / "SKILL.md").read_text(encoding="utf-8").lower()
+    recovery = (root / "devxkit-gitnexus-recovery" / "SKILL.md").read_text(encoding="utf-8").lower()
+    assert "discover installed tools" in agent_flow
+    assert "sole completeness" in agent_flow
+    assert "sole completeness" in director
+    assert "sole completeness" in recovery
+    assert "omit callers" in recovery
+    catalog = build_catalog(Path(__file__).resolve().parents[1])
+    notes = " ".join(catalog.notes).lower()
+    assert "declared catalog intent" in notes
+    assert "do not call them on every task" in notes
 
 
 def test_catalog_json_is_valid_and_deterministic() -> None:
