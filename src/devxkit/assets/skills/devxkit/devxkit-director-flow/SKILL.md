@@ -22,6 +22,15 @@ Details live in `references/` (load on demand):
 For browser checks, load `devxkit-playwright`. For linked-worktree index
 evidence, load `devxkit-gitnexus-recovery`.
 
+Keep the current code-intelligence toolset. Direct workers to discover
+installed tools and to call them only when the task needs them: `rg` for fast
+text, GitNexus for graph navigation after exact canonical freshness (never as
+sole completeness), Serena for symbol identity and references, ast-grep with
+preview and narrow patterns, and Context7 on demand after local version
+sources. Do not require extra LSP servers, per-worktree indexes or a new
+dashboard. WorkstationKit owns installation and client configuration; DevXKit
+owns portable policy, docs and skills. See `docs/runbooks/operational-flow.md`.
+
 For a changed route, run a small targeted UI smoke while iterating. Wait
 for the expected URL and fully rendered route-specific DOM after following
 links, including streamed content. Seal the exact commit, then run the required

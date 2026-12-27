@@ -58,6 +58,8 @@ validation → ordinary PR → automatic CI → merge → final gate.
   reviews exact-head CI before integration and completes the final gate.
 - Inspect command help and effects; read-only diagnostics must not mutate
   configuration or refresh indexes implicitly.
+- Discover installed code-intelligence tools; call them only when the task
+  needs them. See `docs/runbooks/operational-flow.md`.
 
 Directors: load the packaged `devxkit-director-flow` skill (workers use
 `devxkit-agent-flow`). See `docs/runbooks/operational-flow.md` and `docs/runbooks/final-gate.md`.
@@ -98,7 +100,8 @@ and wheel smoke. The prepared-slice interface
 ## Documentation index
 
 - `README.md` — install, quick start, reusable skills, ownership boundary.
-- `docs/runbooks/operational-flow.md` — current multi-agent flow.
+- `docs/runbooks/operational-flow.md` — current multi-agent flow and
+  code-intelligence tool choice.
 - `docs/runbooks/final-gate.md` — CI, integration, release and cleanup.
 - `docs/release-identity.md` — release tagger identity preflight, authorization and GH007 recovery.
 - `docs/legacy-dil.md` — frozen historical reference only.

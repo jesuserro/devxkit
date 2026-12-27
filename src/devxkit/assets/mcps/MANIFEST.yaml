@@ -2,7 +2,7 @@
 # remain user/workstation concerns and deliberately do not live here.
 version: 1
 mcps:
-  - {id: context7, description: Current library and framework documentation}
+  - {id: context7, description: Upstream library documentation on demand}
   - {id: dagster, description: Dagster definitions and runs}
   - {id: docker, description: Docker container workflows}
   - {id: excalidraw_canvas, description: Editable Excalidraw canvas diagrams}
@@ -10,7 +10,7 @@ mcps:
   - {id: filesystem, description: Allowlist-scoped filesystem access}
   - {id: git, description: Repository-local Git operations}
   - {id: github, description: GitHub collaboration APIs}
-  - {id: gitnexus, description: Repository graph and structural analysis}
+  - {id: gitnexus, description: Repository graph after exact index freshness}
   - {id: grafana, description: Grafana dashboards and incidents}
   - {id: loki, description: Loki log queries}
   - {id: minio, description: MinIO object storage operations}

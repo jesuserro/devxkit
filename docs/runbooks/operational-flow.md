@@ -27,6 +27,67 @@ Return exact HEAD, diff, test counts, skips, failures and limitations. The
 Director may relay to a different available worker after verifying the prior
 writer stopped. Do not require a fixed agent or protocol.
 
+## Code intelligence
+
+Keep the current toolset. Discover what is installed; call a tool only when
+the task needs it. WorkstationKit owns installation, pins, launchers and
+client configuration. DevXKit owns portable policy, docs, skills and the
+capability catalog. Do not change Claude, OpenCode or WorkstationKit
+configuration from this workflow. Do not add extra LSP servers,
+per-worktree GitNexus indexes or a new dashboard.
+
+| Need | Tool | Condition |
+| --- | --- | --- |
+| Fast text or one-off lookup | `rg` | Default baseline |
+| Graph, architecture, blast radius | GitNexus | Exact canonical index freshness for the assigned base. The graph is baseline evidence, not sole completeness: an exact index can omit callers, including tests. Confirm with `rg` and focused tests. |
+| Symbol identity, references, scoped rename | Serena | Use when identity matters across files. A one-off text search stays cheaper. |
+| Structural repetitive rewrite | ast-grep | Preview a narrow pattern, inspect collisions, then validate with tests. |
+| Upstream library or framework docs | Context7 | On demand. Prefer local installed sources first for a version-specific question. |
+
+Declared, discovered and observed status are separate:
+
+| Claim | Evidence |
+| --- | --- |
+| **Declared** | `devxkit agent capabilities --json` and the packaged MCP manifest. Entries are `availability: declared` with `status: unknown`. |
+| **Discovered** | The backend's native MCP list and PATH presence. Native discovery is not a successful tool call. |
+| **Observed** | Completed tool calls in the current session or event records. Missing records stay unknown. |
+
+Native MCP discovery, read-only, per backend:
+
+```bash
+codex mcp list
+claude mcp list
+claude mcp get ID
+cursor-agent mcp list
+cursor-agent mcp list-tools ID
+opencode mcp list
+```
+
+Compare OpenCode native discovery with the client configuration document.
+A mismatch is a discovery gap, not a reason for DevXKit to rewrite client
+config. Claude remains as the workstation configured it.
+
+`devxkit serena status` is read-only. Zero Serena `start-mcp-server`
+processes is the expected idle state. One server per live stdio client is
+expected while a session is open. Diagnosis only; do not kill processes.
+
+GitNexus inventory override and explicit commands are documented in
+[GitNexus operations](../gitnexus-operations.md):
+
+```bash
+# --inventory PATH > $DEVXKIT_REPOS_FILE >
+# ${XDG_CONFIG_HOME:-~/.config}/devxkit/repos.toml
+devxkit gitnexus status --all --json
+devxkit gitnexus status --repo NAME --json
+devxkit gitnexus refresh --repo NAME --dry-run --json
+devxkit gitnexus refresh --repo NAME --json
+devxkit gitnexus analyze
+```
+
+Refresh never initializes a missing index. Initial indexing of a newly
+inventoried canonical checkout is a separate authorized `analyze` task.
+Do not refresh a linked worktree, start a watcher or copy index files.
+
 ## Observe
 
 The public workflow supports portable direct work. With a personal Herdr-first

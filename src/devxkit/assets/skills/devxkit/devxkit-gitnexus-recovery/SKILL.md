@@ -83,6 +83,8 @@ Require identical common directories, CURRENT status, `repo_path_matches: true`,
 full assigned base SHA. Record the worker HEAD, branch and dirty state separately.
 Mark the graph **baseline only**. Worker freshness, changed scope and LOW risk
 remain unproven. Missing or mismatched evidence leaves the base unverified.
+Do not treat GitNexus as sole completeness: an exact index can omit callers,
+including tests. Confirm callers with `rg` and focused tests.
 
 When MCP is unavailable, use `gitnexus query/context/impact/detect-changes`
 with explicit `--repo REGISTERED_ALIAS` (verify the alias with

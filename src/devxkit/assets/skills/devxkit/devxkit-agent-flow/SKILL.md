@@ -110,6 +110,21 @@ a bridge, watcher or another agent as an implicit dependency. An explicitly
 selected orchestration workflow uses its own instructions; this skill neither
 starts it nor promises automatic fallback or remote delivery.
 
+## Code intelligence tools
+
+Discover installed tools with `devxkit agent capabilities --json` and the
+backend's native MCP list. Discovery does not require calling every tool on
+every task. Prefer `rg` for fast text search and one-off lookups. Use GitNexus
+for graph, architecture or blast radius only after exact canonical index
+freshness for the assigned base; the graph is baseline evidence and is not
+sole completeness. Use Serena when symbol identity, references or a scoped rename
+matters. Use ast-grep for structural repetitive transformations: preview a
+narrow pattern, inspect collisions, then validate with tests. Use Context7 on
+demand for upstream documentation; inspect local version sources first when
+they answer the question. Do not add extra LSP servers or per-worktree
+GitNexus indexes. WorkstationKit owns installation and client configuration.
+See DXK `docs/runbooks/operational-flow.md` and `docs/gitnexus-operations.md`.
+
 ## Tool events, process status, and completion evidence
 
 When an agent backend emits JSON tool events (e.g., OpenCode), read only the

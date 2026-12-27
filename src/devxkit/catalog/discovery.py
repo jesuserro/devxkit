@@ -98,6 +98,8 @@ def build_catalog(root: Path | None = None) -> Catalog:
     notes = (
         "Commands are discovered from the real Typer tree; no manually maintained second list.",
         "MCP statuses are declared intent only; runtime availability is not verified.",
+        "Declared catalog intent, native client discovery and observed tool calls "
+        "are separate evidence. Discover installed tools; do not call them on every task.",
         "CLI presence is discovered from PATH; no auth probes or secret inspection.",
         "Skills are discovered from packaged and project-local sources; "
         "discovery does not prove harness loading.",

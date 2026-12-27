@@ -197,7 +197,9 @@ def test_context7_policy_routes_upstream_docs_not_repository_analysis() -> None:
     assert "current library and framework documentation" in use_when
     assert "behavior or version may have changed" in use_when
     assert "upstream documentation" in use_when
+    assert "local version sources" in use_when
     assert "this repository's actual code" in not_for
+    assert "installed package version" in not_for
     assert "structural analysis and cross-file impact" in not_for
     assert "local symbol and reference operations" in not_for
 
@@ -232,6 +234,10 @@ def test_serena_and_gitnexus_policies_are_complementary() -> None:
     assert "global architectural dependency analysis" in serena_not_for
     for expected in ("repository graph", "structural impact", "cross-file flows"):
         assert expected in gitnexus_use_when
+    assert "exact canonical index freshness" in gitnexus_use_when
+    gitnexus_not_for = " ".join(gitnexus["not_for"]).lower()
+    assert "sole completeness" in gitnexus_not_for
+    assert "when symbol identity matters across files" in serena_use_when
 
 
 def test_catalog_validates_against_versioned_schema() -> None:
