@@ -10,6 +10,7 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
+[DevXKit v1.22.15](v1.22.15.md) checks local commit identities in delivery preflight.
 [DevXKit v1.22.14](v1.22.14.md) records portable code-intelligence tool choice for agents.
 [DevXKit v1.22.13](v1.22.13.md) adds an opt-in Cursor ACP transport to `route plan`.
 [DevXKit v1.22.12](v1.22.12.md) adds an opt-in `--quota-axi` source to `agent usage quota`.

@@ -58,6 +58,9 @@ class PreflightReport:
     repository_permission: Check
     history: Check
     commits_examined: int
+    history_base: str
+    history_roles: tuple[str, ...]
+    remediation: str | None
     github_privacy_setting: Verdict = Verdict.UNKNOWN
     schema_version: int = 1
 
@@ -120,11 +123,19 @@ def _identity(cwd: Path, role: str) -> Identity:
     return Identity(check, scopes, tuple(key for key in override_keys if key in os.environ))
 
 
-def _history(cwd: Path, base: str) -> tuple[Check, int]:
+def _local_base(cwd: Path) -> str | None:
+    for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main"):
+        sha = (_stdout(cwd, "rev-parse", "--verify", ref) or "").strip()
+        if _SHA.fullmatch(sha):
+            return sha
+    return None
+
+
+def _history(cwd: Path, base: str | None) -> tuple[Check, int, tuple[str, ...]]:
     shallow = _stdout(cwd, "rev-parse", "--is-shallow-repository")
     head = (_stdout(cwd, "rev-parse", "--verify", "HEAD") or "").strip()
-    if shallow != "false\n" or not _SHA.fullmatch(head):
-        return Check(Verdict.UNKNOWN, "incomplete_local_history"), 0
+    if not _SHA.fullmatch(head) or (base and shallow != "false\n"):
+        return Check(Verdict.UNKNOWN, "incomplete_local_history"), 0, ()
     output = _stdout(
         cwd,
         "log",
@@ -133,30 +144,37 @@ def _history(cwd: Path, base: str) -> tuple[Check, int]:
         "--no-decorate",
         "--no-patch",
         "-z",
-        f"--max-count={_HISTORY_LIMIT + 1}",
+        f"--max-count={_HISTORY_LIMIT + 1 if base else 1}",
         "--format=%ae%x00%ce",
-        f"{base}..{head}",
+        f"{base}..{head}" if base else head,
         "--",
     )
     if output is None:
-        return Check(Verdict.UNKNOWN, "base_or_history_unavailable"), 0
+        return Check(Verdict.UNKNOWN, "base_or_history_unavailable"), 0, ()
     emails = output.removesuffix("\0").split("\0") if output else []
     if len(emails) % 2:
-        return Check(Verdict.UNKNOWN, "invalid_history_evidence"), 0
+        return Check(Verdict.UNKNOWN, "invalid_history_evidence"), 0, ()
     count = len(emails) // 2
     examined = min(count, _HISTORY_LIMIT)
     checks = [_email_risk(email) for email in emails[: 2 * examined]]
+    roles = tuple(
+        role
+        for offset, role in enumerate(("author", "committer"))
+        if any(check.verdict != Verdict.PASS for check in checks[offset::2])
+    )
     if any(check.verdict == Verdict.HOLD for check in checks):
-        return Check(Verdict.HOLD, "invalid_historical_identity"), examined
+        return Check(Verdict.HOLD, "invalid_historical_identity"), examined, roles
     if count > _HISTORY_LIMIT:
-        return Check(Verdict.UNKNOWN, "history_limit_exceeded"), _HISTORY_LIMIT
+        return Check(Verdict.UNKNOWN, "history_limit_exceeded"), _HISTORY_LIMIT, roles
     if any(check.verdict == Verdict.UNKNOWN for check in checks):
-        return Check(Verdict.UNKNOWN, "possible_private_historical_email"), examined
+        return Check(Verdict.UNKNOWN, "possible_private_historical_email"), examined, roles
+    if not base:
+        return Check(Verdict.UNKNOWN, "local_base_unavailable"), examined, ()
     reason = "branch_range_uses_github_noreply" if count else "branch_range_empty"
-    return Check(Verdict.PASS, reason), examined
+    return Check(Verdict.PASS, reason), examined, ()
 
 
-def _github(cwd: Path, repo: str) -> tuple[Check, str | None, Check, Check, int]:
+def _github(cwd: Path, repo: str) -> tuple[Check, str | None, Check, str | None]:
     account, denied = read_github_object(cwd, "user")
     login = account.get("login") if account else None
     if not isinstance(login, str) or not re.fullmatch(r"[a-zA-Z0-9-]+(?:\[bot\])?", login):
@@ -166,14 +184,14 @@ def _github(cwd: Path, repo: str) -> tuple[Check, str | None, Check, Check, int]
             else Check(Verdict.UNKNOWN, "github_account_unavailable")
         )
         unavailable = Check(Verdict.UNKNOWN, "github_account_unverified")
-        return auth, None, unavailable, unavailable, 0
+        return auth, None, unavailable, None
 
     auth = Check(Verdict.PASS, "github_account_observed")
     payload, _ = read_github_object(cwd, f"repos/{repo}")
     full_name = payload.get("full_name") if payload else None
     if payload is None or not isinstance(full_name, str) or full_name.lower() != repo.lower():
         unavailable = Check(Verdict.UNKNOWN, "github_repository_unverified")
-        return auth, login, unavailable, unavailable, 0
+        return auth, login, unavailable, None
 
     permissions = payload.get("permissions")
     push = permissions.get("push") if isinstance(permissions, dict) else None
@@ -193,9 +211,8 @@ def _github(cwd: Path, repo: str) -> tuple[Check, str | None, Check, Check, int]
         commit = ref.get("commit") if ref else None
         base = commit.get("sha") if isinstance(commit, dict) else None
         if isinstance(base, str) and _SHA.fullmatch(base):
-            history, count = _history(cwd, base)
-            return auth, login, permission, history, count
-    return auth, login, permission, Check(Verdict.UNKNOWN, "default_branch_tip_unverified"), 0
+            return auth, login, permission, base
+    return auth, login, permission, None
 
 
 def build_delivery_preflight(cwd: Path, *, query_github: bool = False) -> PreflightReport:
@@ -209,6 +226,9 @@ def build_delivery_preflight(cwd: Path, *, query_github: bool = False) -> Prefli
     auth = permission = history = skipped
     account = None
     commits_examined = 0
+    history_base = "unavailable"
+    history_roles = ()
+    remediation = None
     author = committer = None
     inside = (
         _stdout(cwd, "rev-parse", "--is-inside-work-tree")
@@ -226,8 +246,29 @@ def build_delivery_preflight(cwd: Path, *, query_github: bool = False) -> Prefli
             repository = Check(Verdict.HOLD, "single_github_origin_push_url_required")
         else:
             repository = Check(Verdict.PASS, "github_origin_push_url_observed")
+            base = None
             if query_github and tools["gh"].verdict == Verdict.PASS:
-                auth, account, permission, history, commits_examined = _github(cwd, match[1])
+                auth, account, permission, base = _github(cwd, match[1])
+            if base:
+                history_base = "github_default_branch"
+            else:
+                base = _local_base(cwd)
+                history_base = "cached_origin" if base else "head_only"
+            history, commits_examined, history_roles = _history(cwd, base)
+            if (
+                query_github
+                and history_base != "github_default_branch"
+                and history.verdict == Verdict.PASS
+            ):
+                history = Check(Verdict.UNKNOWN, "default_branch_tip_unverified")
+            if history_roles or any(
+                identity.gh007.verdict != Verdict.PASS for identity in (author, committer)
+            ):
+                remediation = (
+                    "Verify both Git identities against the approved GitHub noreply address. "
+                    "Correct only confirmed unpublished commits with operator approval, "
+                    "compare exact tree hashes and rerun preflight before pushing."
+                )
 
     checks = [*tools.values(), repository, auth, permission, history]
     if author is not None and committer is not None:
@@ -247,6 +288,9 @@ def build_delivery_preflight(cwd: Path, *, query_github: bool = False) -> Prefli
         permission,
         history,
         commits_examined,
+        history_base,
+        history_roles,
+        remediation,
     )
 
 
@@ -273,6 +317,11 @@ def render_delivery_preflight(report: PreflightReport) -> str:
                 f"  {role} config scopes and environment keys: {', '.join(sources) or 'none'}"
             )
     lines.append(f"  GitHub account: {report.account or 'unverified'}")
+    lines.append(f"  History base: {report.history_base}")
     lines.append(f"  Commits examined: {report.commits_examined}")
+    if report.history_roles:
+        lines.append(f"  History roles to review: {', '.join(report.history_roles)}")
+    if report.remediation:
+        lines.append(f"  {report.remediation}")
     lines.append("  GitHub push privacy setting: unknown")
     return "\n".join(lines)
