@@ -1,12 +1,24 @@
 # Delivery preflight
 
-Run from the intended Git worktree before implementation and again before
-handoff if its identity, credentials or commits change.
+Run from the assigned Git worktree before implementation, before committing
+and again before push. Use the same environment as the Git writer.
 
 ```bash
 devxkit delivery preflight --json
 devxkit delivery preflight --github --json
 ```
+
+Before launching a worker, the Director can preview the local checks. The
+worker repeats them in its own terminal before editing. A launcher may use a
+different Git environment. Check `author.gh007`, `committer.gh007` and
+`history` separately. For a task requiring noreply identities, resolve any
+non-pass in those checks with the operator before committing. The offline
+overall verdict remains unknown because it skips GitHub.
+
+For an approved temporary override, supply both `GIT_AUTHOR_EMAIL` and
+`GIT_COMMITTER_EMAIL` to the preflight and the commit in the same process
+environment. Repeat the check if the writer or environment changes. Before
+push, inspect the recorded range again with `--github` when authorized.
 
 The default run checks for Git and GitHub CLI, a Git worktree, and a single
 GitHub.com push URL on `origin`. It uses `git var` for the effective author

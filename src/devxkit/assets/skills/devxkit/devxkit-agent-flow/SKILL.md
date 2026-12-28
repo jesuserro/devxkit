@@ -88,8 +88,10 @@ identity; it does not reserve a workspace, grant mutation rights or prove
 another writer is absent.
 
 Use `devxkit delivery preflight --json` for redacted Git identity and tool
-evidence before implementation. Add `--github` when read-only GitHub contact is
-in scope. Report HOLD or unknown with the check reasons. Identity and account
+evidence before implementation and before committing in the Git writer's
+environment. Repeat before push with `--github` when read-only GitHub contact
+is in scope. Check both effective roles and recorded history separately.
+Report HOLD or unknown with the check reasons. Identity and account
 configuration remedies belong to the operator.
 
 ## Implementation and Git writers
@@ -211,7 +213,9 @@ For a native receipt handoff, follow DXK `docs/events.md#local-worker-handoff`:
 use a unique attempt directory outside the checkout, an atomic owner-only
 receipt, and `devxkit event run-once --source worker-receipts --receipt
 "$RECEIPT" --json` from the assigned worktree. Keep check artifacts separate
-and bind them to the expected current HEAD. Respect the assignment's stop point. If instructed to leave a diff, stop there;
+and bind them to the expected current HEAD. Check the receipt's serialized
+size before rename (maximum 65,536 bytes). Keep the report separate.
+Respect the assignment's stop point. If instructed to leave a diff, stop there;
 do not commit, push or create a PR as a side effect of this recipe.
 
 For an optional remote wake, require explicit user approval to comment on

@@ -100,6 +100,9 @@ from the assigned worktree. Example receipt (synthetic identities):
 Use `blocked` with the exact current HEAD, blocker in `summary` and requested
 human decision in `next_decision`. Both fields are required nonempty strings
 of at most 300 characters; keep them free of credentials and raw log content.
+Keep the report in a separate file. Before renaming the temporary receipt,
+check the serialized UTF-8 byte count, including whitespace. Above 65,536
+bytes the ledger reports `malformed_receipt` and records no event for it.
 The worker publishes with the existing command:
 
 ```bash
@@ -230,6 +233,14 @@ required PR contexts against the exact head and base, then the sentinel at
 the exact merge SHA. The comment grants no publication authority. Keep #78
 open until the real main completion, comment, Director wake and independent
 gate are verified.
+
+**Missing wake.** Check the watched run ID, attempt and SHA first. Look for
+the wrapper on the default branch at completion and a matching `workflow_run`.
+If the notifier ran, check the exact PR association, opt-in marker and bot
+comment. A successful job can exit without posting when eligibility changes.
+If the comment exists, check the connector subscription for that PR and bot
+sender, then the Director's scheduled fallback. Record the comment and wake
+times separately. CI notifications run independently of local worker receipts.
 
 ## Hosted completion
 

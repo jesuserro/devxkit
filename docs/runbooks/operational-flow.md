@@ -20,9 +20,9 @@ the assigned scope. For routine public DevXKit PRs, run focused native checks
 from the project contract and complete any applicable local-only validation
 obligations. Run exhaustive local validation when explicitly requested or
 when a specific local obligation requires it.
-Use `devxkit delivery preflight --github --json` when GitHub reads are in
-scope to check redacted identity and delivery prerequisites. Record unknown
-evidence explicitly.
+Run `devxkit delivery preflight --json` in the worker's environment before
+implementation and committing. Repeat before push with `--github` when
+GitHub reads are in scope. Record unknown evidence explicitly.
 Return exact HEAD, diff, test counts, skips, failures and limitations. The
 Director may relay to a different available worker after verifying the prior
 writer stopped. Do not require a fixed agent or protocol.
@@ -83,6 +83,12 @@ devxkit gitnexus refresh --repo NAME --dry-run --json
 devxkit gitnexus refresh --repo NAME --json
 devxkit gitnexus analyze
 ```
+
+Compare the canonical `indexed_head` with the full assigned base and the
+worker HEAD from `agent preflight --local-only --json`. A current main index
+can cover the base while the worker has advanced. Skip refresh for a current
+canonical index. See [linked worktree evidence](../gitnexus-operations.md)
+for the common-directory and metadata checks.
 
 Refresh never initializes a missing index. Initial indexing of a newly
 inventoried canonical checkout is a separate authorized `analyze` task.
