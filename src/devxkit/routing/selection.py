@@ -155,6 +155,7 @@ def select_route(
     cli: dict[str, dict[str, Any]],
     quota: dict[str, dict[str, Any] | None],
     tools: dict[str, bool] | None = None,
+    rejected: set[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Return the deterministic plan; ``selected`` is ``None`` when nothing qualifies."""
     ranked: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
@@ -165,6 +166,8 @@ def select_route(
         reasons = _exclusion(
             candidate, policy, complexity, capabilities, provider_cli, judgement, tools
         )
+        if rejected and (candidate.provider, candidate.model) in rejected:
+            reasons.append("observed_resource_exhausted")
         entry: dict[str, Any] = {
             "provider": candidate.provider,
             "model": candidate.model,

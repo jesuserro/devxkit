@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from devxkit.agent import usage_quota_axi
 from devxkit.agent.observability import ProcFS
 from devxkit.main import app
 from devxkit.routing import reservation
@@ -118,6 +120,107 @@ def plan_args(pol: Path, worktree: Path, state: Path, quota: Path) -> list[str]:
         "implement",
         "--json",
     ]
+
+
+def test_observed_rejection_overrides_only_the_attempted_pair_until_expiry(
+    tmp_path: Path, wt: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub_which(monkeypatch, {"cursor-agent", "acpx", "wsk-cursor-agent", "codex"})
+    pol = tmp_path / "policy.toml"
+    codex = POLICY_TOML[: POLICY_TOML.index('[[devxkit.routing.candidates]]\nprovider = "claude"')]
+    pol.write_text(
+        codex + ACP_POLICY[ACP_POLICY.index("[[") :].replace("priority = 10", "priority = 5")
+    )
+    inventory = tmp_path / "inv.json"
+    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cursor = dict(fresh(63), source=usage_quota_axi.SOURCE, observed_at=stamp)
+    original = json.dumps(
+        {
+            "generated_at": stamp,
+            "providers": [
+                {"provider": "cursor", "quota": cursor},
+                {"provider": "codex", "quota": fresh()},
+            ],
+        }
+    )
+    inventory.write_text(original)
+    args = [*plan_args(pol, wt, tmp_path / "state", inventory), "--task", "108"]
+    baseline = cli.invoke(app, args)
+    assert baseline.exit_code == 0
+    assert json.loads(baseline.stdout)["selected"]["acp_model"] == "default[]"
+
+    observation = "cursor,auto,t145,2020-01-01T00:00:00Z,"
+    active = cli.invoke(app, [*args, "--resource-exhausted", observation + "2099-01-01T00:00:00Z"])
+    assert active.exit_code == 0
+    data = json.loads(active.stdout)
+    assert data["selected"]["provider"] == "codex"
+    assert data["excluded"][0]["reasons"] == ["observed_resource_exhausted"]
+    assert data["excluded"][0]["quota"]["headroom_percent"] == 63
+    assert data["observed_rejections"][0]["attempt"] == "t145"
+    assert data["observed_rejections"][0]["task"] == 108
+    assert data["observed_rejections"][0]["active"] is True
+    assert data["fallback"] is None and "operator_next" not in data
+    assert inventory.read_text() == original
+
+    expired = cli.invoke(app, [*args, "--resource-exhausted", observation + stamp])
+    assert expired.exit_code == 0
+    data = json.loads(expired.stdout)
+    assert data["selected"]["provider"] == "cursor"
+    assert data["observed_rejections"][0]["active"] is False
+    other = cli.invoke(app, [*args[:-1], "109"])
+    assert json.loads(other.stdout)["selected"]["provider"] == "cursor"
+    missing_task = cli.invoke(app, [*args[:-2], "--resource-exhausted", observation + stamp])
+    assert missing_task.exit_code == 2
+    message = re.sub(r"\x1b\[[0-9;]*m|│", "", missing_task.output)
+    assert "requires --task" in " ".join(message.split())
+
+    cursor["windows"][0]["resets_at_epoch"] = 1
+    write_inventory(inventory, cursor)
+    stale = cli.invoke(app, [*args, "--resource-exhausted", observation + stamp])
+    assert stale.exit_code == 1
+    cursor_entry = next(
+        e for e in json.loads(stale.stdout)["excluded"] if e["provider"] == "cursor"
+    )
+    assert cursor_entry["reasons"] == ["quota_unverified"]
+
+
+def test_rejection_does_not_block_another_model() -> None:
+    pol = acp_policy(
+        ACP_POLICY
+        + ACP_POLICY[ACP_POLICY.index("[[") :]
+        .replace('model = "auto"', 'model = "other"')
+        .replace('transport = "cursor-acp"', "")
+    )
+    plan = select_route(
+        pol,
+        complexity="medium",
+        capabilities=frozenset(["implement"]),
+        cli=ALL_CLI,
+        quota={"cursor": fresh(63)},
+        tools=ALL_TOOLS,
+        rejected={("cursor", "auto")},
+    )
+    assert plan["selected"]["model"] == "other"
+
+
+@pytest.mark.parametrize(
+    "observation",
+    [
+        "cursor,auto",
+        "cursor,default[],t145,2026-01-01T00:00:00Z,2099-01-01T00:00:00Z",
+        "cursor,auto,,2026-01-01T00:00:00Z,2099-01-01T00:00:00Z",
+        "cursor,auto,t145,2026-01-01T00:00:00Z,invalid",
+        "cursor,auto,t145,2098-01-01T00:00:00Z,2099-01-01T00:00:00Z",
+        "cursor,auto,t145,2026-01-01T00:00:00Z,2026-01-01T00:00:00Z",
+    ],
+)
+def test_invalid_rejection_refuses_plan(tmp_path: Path, wt: Path, observation: str) -> None:
+    pol = tmp_path / "policy.toml"
+    pol.write_text(ACP_POLICY)
+    args = plan_args(pol, wt, tmp_path / "state", tmp_path / "missing")
+    result = cli.invoke(app, [*args, "--task", "108", "--resource-exhausted", observation])
+    assert result.exit_code == 2
+    assert "quota file" not in result.output
 
 
 def test_cursor_acp_maps_auto_to_default_model_and_keeps_fallback_null() -> None:
