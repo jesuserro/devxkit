@@ -105,6 +105,13 @@ may make that decision autonomously within the granted scope; otherwise HOLD.
 (unverified quota ranks below verified; costly Cursor stays excluded without an
 explicit cost policy); it launches nothing.
 
+For an observed provider `resource_exhausted`, pass `--task N` and
+`--resource-exhausted provider,model,attempt,observed_at,until` on each plan
+for that task. Use UTC timestamps and a verified reset or explicit review
+deadline. Keep the original snapshot. Check `observed_rejections` and the
+excluded pair even when nominal quota is available. An ACP `end_turn` and
+exit 0 without a receipt leave completion unconfirmed.
+
 ## 5. Handoff and relevo
 
 Hand work to another writer only after the previous writer is verified stopped
@@ -206,7 +213,9 @@ The public default supports portable direct work. With a personal Herdr-first
 opt-in, launch every implementer through DevXKit 1.19's
 `devxkit herdr native-launch` in a dedicated Capacity task tab. Use the
 existing repository space and assign one isolated managed worktree per writer.
-Dry-run first and apply only when authorized. Use HOME DC WSL for Linux project
+Dry-run first and apply only when authorized. Recheck the App tab and Core
+labels after adoption. A display label alone cannot prove placement.
+Use HOME DC WSL for Linux project
 commands, including DevXKit launch and observation, and the separate HOME DC
 Windows connector for native host checks and recovery. WorkstationKit owns
 provisioning. Follow `references/herdr-observation.md`.

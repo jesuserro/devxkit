@@ -94,11 +94,45 @@ session JSON, a fabricated process or a textual `codex` label cannot prove
 the claimant. If the real claimant cannot be proven, the outcome is HOLD
 and the existing process evidence is shown; there is no parallel claim path.
 
+## Observed provider rejection
+
+A fresh quota-axi snapshot can show 63% remaining when a Cursor ACP prompt
+returns an `agent_message_chunk` with `RetriableError: [resource_exhausted]`.
+Keep the snapshot and record the prompt rejection separately. A successful
+`session/new`, `stopReason: end_turn` and exit 0 only establish that the
+session opened and the turn ended. Without a valid receipt, completion is
+unconfirmed. Verify the previous writer stopped and inspect Git before handoff.
+
+For a confirmed `resource_exhausted`, pass the observation explicitly for the
+task. This example uses a synthetic deadline. Set it to a verified reset or
+an operator-chosen review time when the reset is unknown.
+
+```bash
+devxkit route plan --task 108 --capability implement --quota-file "$SNAPSHOT" \
+  --resource-exhausted 'cursor,auto,attempt-1,2026-12-28T15:40:00Z,2026-12-28T16:40:00Z' --json
+```
+
+The repeatable option takes the declared provider and model (`auto` for ACP
+`default[]`), an attempt ID of 1–100 ASCII letters, digits, dots, underscores
+or hyphens starting with a letter or digit, and two UTC timestamps in
+`YYYY-MM-DDTHH:MM:SSZ` format. A missing task, undeclared pair, malformed
+input, future observation or deadline at or before observation rejects the
+plan. Use this only for an observed resource rejection. Investigate login
+errors and generic transient failures separately.
+
+Pass the same evidence on each plan for that task. While active, the exact
+pair is excluded with `observed_resource_exhausted` and its quota judgement
+is still visible. At the deadline the normal policy and freshness checks
+apply again. If a reset is independently confirmed earlier, use that time
+as the deadline. The JSON `observed_rejections` list and text output retain
+expired observations. The plan stores nothing and launches no retry.
+
 ## `route plan`
 
 ```bash
 devxkit route plan [--complexity low|medium|high] [--capability NAME]...
   [--policy PATH] [--worktree PATH] [--claude-log PATH] [--quota-file PATH]
+  [--task N --resource-exhausted PROVIDER,MODEL,ATTEMPT,OBSERVED_AT,UNTIL]...
   [--stale-after S] [--timeout S] [--json]
 ```
 

@@ -101,6 +101,30 @@ independent evidence exists. Shared JSON redacts paths to `$HOME…` and argv
 past the provider basename unless `--include-local` is set for a private
 operator transcript.
 
+### Check placement after App adoption
+
+Use the running Windows App's `ls` to match the repository space ID and
+registered machine. Select that machine's Core profile socket explicitly.
+The legacy `herdr` TUI and `hc machine ls` address separate inventories.
+For a new task, prefer the explicit `native-launch` above. A live terminal
+at the worktree cwd blocks a second launch. Inspect the existing tab first.
+
+On App 0.1.21 and Core 0.1.23, a synthetic shell launched with `tab.new`
+kept the requested space and tab name after 13 seconds. Core showed
+`herdr.space` with the space ID and `where` with the space and tab names.
+Use `native-observe` and `hc get` on the same Core profile to recheck the
+returned terminal after 10–20 seconds. Confirm the App tab, Core cwd and
+labels separately. This placement test used a shell without a provider.
+
+With `hc run --bg`, App adoption can put a terminal under `work / 1` even
+when `herdr.space` contains the repository name. If the App is unavailable,
+record placement as unknown. For an explicitly authorized fallback, check
+the exact owned terminal with `hc get "$TERMINAL"` after adoption. If needed,
+correct the display label with `hc label "$TERMINAL" "where=$SPACE_NAME / $TAB_NAME"`
+and recheck it. This label alone cannot verify App placement. If placement
+or native provider status is required and unverified, report HOLD. A shell
+running Cursor ACP without a reporting TTY can leave status unknown.
+
 ## Official status protocol vs installed hooks
 
 Core documents status as the program's **OSC 7501** reports. Encode or decode

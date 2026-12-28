@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import stat
 import time
@@ -139,6 +140,56 @@ def _refused(action: str, refusal: reservation.Refusal, json_output: bool) -> No
     raise typer.Exit(code=EXIT_HOLD if refusal.hold else EXIT_REFUSED)
 
 
+def _observed_rejections(
+    policy: RoutingPolicy, task: int | None, observations: list[str]
+) -> list[dict[str, Any]]:
+    """Validate operator evidence before probing quota or ranking any candidate."""
+    if not observations:
+        return []
+    if task is None:
+        raise typer.BadParameter("--resource-exhausted requires --task")
+    pairs = {(c.provider, c.model) for c in policy.candidates}
+    now = datetime.now(UTC)
+    evidence = []
+    for raw in observations:
+        fields = raw.split(",")
+        if len(fields) != 5:
+            raise typer.BadParameter("expected provider,model,attempt,observed_at,until")
+        provider, model, attempt, observed_at, until = fields
+        if (provider, model) not in pairs:
+            raise typer.BadParameter("rejection must match a declared provider/model")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", attempt):
+            raise typer.BadParameter("invalid rejection attempt identifier")
+        fmt = "%Y-%m-%dT%H:%M:%SZ"
+        try:
+            observed = datetime.strptime(observed_at, fmt).replace(tzinfo=UTC)
+            deadline = datetime.strptime(until, fmt).replace(tzinfo=UTC)
+        except ValueError:
+            raise typer.BadParameter("expected UTC timestamps YYYY-MM-DDTHH:MM:SSZ") from None
+        if (
+            observed.strftime(fmt) != observed_at
+            or deadline.strftime(fmt) != until
+            or observed > now
+            or deadline <= observed
+        ):
+            raise typer.BadParameter(
+                "expected canonical UTC times with observed_at <= now and until > observed_at"
+            )
+        evidence.append(
+            {
+                "task": task,
+                "provider": provider,
+                "model": model,
+                "attempt": attempt,
+                "reason": "resource_exhausted",
+                "observed_at": observed_at,
+                "until": until,
+                "active": now < deadline,
+            }
+        )
+    return evidence
+
+
 def _reevaluate_reset_epochs(quota: dict[str, Any], now: float) -> dict[str, Any]:
     """Re-check a saved window's freshness at read time; old windows never stay fresh.
 
@@ -257,6 +308,14 @@ def _read_quota_file(path: Path, stale_after: int) -> dict[str, dict[str, Any] |
 
 @app.command("plan")
 def plan_command(
+    task: Annotated[int | None, typer.Option("--task", min=1, help="Task for this plan.")] = None,
+    resource_exhausted: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--resource-exhausted",
+            help="For --task: provider,model,attempt,observed_at,until (UTC, repeatable).",
+        ),
+    ] = None,
     complexity: Annotated[
         str, typer.Option("--complexity", help="Task complexity: low, medium or high.")
     ] = "medium",
@@ -288,6 +347,7 @@ def plan_command(
         raise typer.BadParameter(f"complexity must be one of: {', '.join(COMPLEXITIES)}")
     root = _worktree(worktree)
     declared = _policy(policy, root)
+    rejections = _observed_rejections(declared, task, resource_exhausted or [])
     providers = tuple(p for p in PROVIDERS if any(c.provider == p for c in declared.candidates))
     cli_evidence = {}
     for provider in providers:
@@ -325,6 +385,7 @@ def plan_command(
         cli=cli_view,
         quota=quota,
         tools=tools_view,
+        rejected={(r["provider"], r["model"]) for r in rejections if r["active"]},
     )
     # Selection and ownership stay separate, and the plan never recommends
     # launching against evidence it cannot verify: a live reservation, an
@@ -376,6 +437,10 @@ def plan_command(
         "ownership": ownership,
         **plan,
     }
+    if task is not None:
+        payload["task"] = task
+    if rejections:
+        payload["observed_rejections"] = rejections
     if acp_declared:
         payload["transport_tools"] = transport_tools
     if not blockers and isinstance(selected, dict) and selected.get("transport") == CURSOR_ACP:
@@ -384,6 +449,12 @@ def plan_command(
         echo_json(payload)
     else:
         typer.echo(f"Route plan (read-only): complexity={complexity}")
+        for r in rejections:
+            status = "active" if r["active"] else "expired"
+            typer.echo(
+                f"  task {task} {r['provider']}/{r['model']} attempt {r['attempt']}: "
+                f"resource_exhausted at {r['observed_at']} until {r['until']} ({status})"
+            )
         selected = plan["selected"]
         typer.echo(
             (
