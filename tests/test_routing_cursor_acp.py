@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import UTC, datetime
@@ -170,7 +171,8 @@ def test_observed_rejection_overrides_only_the_attempted_pair_until_expiry(
     assert json.loads(other.stdout)["selected"]["provider"] == "cursor"
     missing_task = cli.invoke(app, [*args[:-2], "--resource-exhausted", observation + stamp])
     assert missing_task.exit_code == 2
-    assert "requires --task" in missing_task.output
+    message = re.sub(r"\x1b\[[0-9;]*m|│", "", missing_task.output)
+    assert "requires --task" in " ".join(message.split())
 
     cursor["windows"][0]["resets_at_epoch"] = 1
     write_inventory(inventory, cursor)
