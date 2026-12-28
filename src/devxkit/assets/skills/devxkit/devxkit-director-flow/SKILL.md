@@ -77,6 +77,11 @@ point. One writer per worktree; never reuse a worktree across tasks. The human
 checkout is never switched to make room. Verify identity with read-only Git
 before and after the worker runs.
 
+Before launch, preview `devxkit delivery preflight --json` in the assigned
+worktree. Require the worker to repeat it in the actual Git environment
+before editing and committing. Review both effective roles and recorded
+history separately from the offline overall verdict.
+
 ## 4. Agent selection
 
 Choose the execution location before assigning a worker. For repository-visible
@@ -114,7 +119,7 @@ stop event or a log end is not proof of stopping or of success.
 
 - Review `devxkit delivery preflight --github --json` for Git identity,
   account, repository permission and branch history evidence before handoff
-  for publication. Investigate HOLD and unknown results within the operator's
+  for publication and again before push if evidence changed. Investigate HOLD and unknown results within the operator's
   Git and GitHub configuration authority.
 - Read the actual repository CI workflow, Makefile or native validation
   contract. Before push or protected staging, verify that the worker ran

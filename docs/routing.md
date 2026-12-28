@@ -79,7 +79,10 @@ and omits `operator_next` entirely.
    [herdr-native-agents.md](https://github.com/jesuserro/workstationkit/blob/main/docs/runbooks/herdr-native-agents.md).
 2. Native `acpx` session new/status in that worktree, confirming the actual
    `agentCommand` (`wsk-cursor-agent acp --trust`) and explicit model Auto
-   (`default[]`).
+   (`default[]`). With acpx 0.19.4, to delegate zero MCP servers, pass
+   `--mcp-config "$EMPTY_MCP_CONFIG"` before the subcommand. Use a private
+   JSON file containing `{"mcpServers":[]}`. An empty object fails validation.
+   The array controls ACP delegation only. The agent may have its own servers.
 3. Native `acpx` prompt, status and close. Session JSON is local ACP
    evidence, not native Herdr status and not process identity.
 4. The same worker-receipt ledger: `devxkit event wait-receipt` after an

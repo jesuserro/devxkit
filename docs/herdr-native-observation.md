@@ -74,6 +74,13 @@ terminal you own. Leave it open when closure or ownership is uncertain.
 When the personal opt-in is active, Directors plan launches with the portable
 App command surface — not the legacy TUI cockpit observer path:
 
+Check `devxkit delivery preflight --json` in the assigned worktree before
+launch. The worker repeats it in the actual terminal before editing and
+committing. The App launch checks the checkout and placement. Git author
+and committer overrides in the Director's shell may differ from the worker's.
+See [delivery preflight](delivery-preflight.md) for the recorded history
+check before push.
+
 ```bash
 # Dry-run (default): validates Capacity, space, folder Git identity, argv and
 # duplicate Core cwd writers when a Core socket is supplied; prints redacted JSON; does not mutate layout.
