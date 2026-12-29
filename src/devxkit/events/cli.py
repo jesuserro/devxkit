@@ -11,7 +11,7 @@ from devxkit.output import JSON_OUTPUT_OPTION, echo_json
 from devxkit.tasks import github_source as gs
 from devxkit.tasks.models import REPO_RE
 
-from . import runner, sources
+from . import private_wake, runner, sources
 from .ledger import LedgerError
 from .models import ALL_SOURCES, EVENTS_SCHEMA_VERSION
 
@@ -355,6 +355,47 @@ def wait_receipt_command(
     result = payload["result"]
     if result not in ("ready", "blocked"):
         raise typer.Exit(124 if result == "timeout" else 1)
+
+
+@app.command(name="wake-private")
+def wake_private_command(
+    repo: Annotated[str, typer.Option("--repo")],
+    task: Annotated[int, typer.Option("--task", min=1)],
+    worker: Annotated[str, typer.Option("--worker")],
+    base: Annotated[str, typer.Option("--base")],
+    head: Annotated[str, typer.Option("--head")],
+    run_id: Annotated[str, typer.Option("--run-id")],
+    signal_id: Annotated[
+        str, typer.Option("--signal-id", help="Preassigned 32 lowercase hex digits.")
+    ],
+    target_repo: Annotated[str, typer.Option("--target-repo")],
+    target_pr: Annotated[int, typer.Option("--target-pr", min=1)],
+    actor_id: Annotated[int, typer.Option("--actor-id", min=1)],
+    ledger_dir: LedgerOption = None,
+    apply: Annotated[
+        bool, typer.Option("--apply", help="Send one opaque comment after preflight.")
+    ] = False,
+    _as_json: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Check a processed notice and a private merged PR. Read-only unless --apply. Always JSON."""
+    result = private_wake.wake(
+        Path.cwd(),
+        ledger_dir,
+        repo=repo.lower(),
+        task=task,
+        worker=worker,
+        base=base,
+        head=head,
+        run_id=run_id,
+        signal_id=signal_id,
+        target_repo=target_repo.lower(),
+        target_pr=target_pr,
+        actor_id=actor_id,
+        apply=apply,
+    )
+    echo_json({"schema_version": 1, "kind": "private_wake", "result": result, "apply": apply})
+    if result in ("hold", "unknown"):
+        raise typer.Exit(1)
 
 
 # ----------------------------------------------------------------- rendering

@@ -21,6 +21,7 @@ Pending and retrying are explicit statuses, never completion.
 | `devxkit event poll [--repo OWNER/REPO]... [--source NAME]... [--receipt PATH]... [--branch NAME] [--max-runs N] [--max-issues N] [--max-dependency-calls N] [--timeout S] [--evidence-dir DIR] [--ledger-dir DIR] [--dry-run] [--json]` | Read every enabled source once and record new events. |
 | `devxkit event run-once` (same options) `[--max-events N] [--max-attempts N]` | Poll, then process pending events through the single built-in handler, one transaction per event. |
 | `devxkit event wait-receipt --repo OWNER/REPO --task N --worker NAME --base SHA --run-id ID [--head SHA] [--timeout S] [--ledger-dir DIR] [--json]` | Wait for a processed ready/blocked notice for one attempt. |
+| `devxkit event wake-private --repo OWNER/REPO --task N --worker NAME --base SHA --head SHA --run-id ID --signal-id HEX --target-repo OWNER/REPO --target-pr N --actor-id N [--ledger-dir DIR] [--apply] [--json]` | Check an opaque private wake. Only explicit `--apply` can post. |
 | `devxkit event status [--ledger-dir DIR] [--max-events N] [--json]` | Read-only ledger snapshot: counts, checkpoints, recent events, explicit errors. |
 
 Exit codes: `0` complete, `1` a source read failed, a source reported an
@@ -241,6 +242,49 @@ comment. A successful job can exit without posting when eligibility changes.
 If the comment exists, check the connector subscription for that PR and bot
 sender, then the Director's scheduled fallback. Record the comment and wake
 times separately. CI notifications run independently of local worker receipts.
+
+## Private worker wake
+
+For private work without a product PR, use a dedicated, independently
+authorized private GitHub repository and an existing merged, closed PR.
+Never post this signal in a public repository. Before launch, subscribe to
+top-level comments on that exact PR, including bot comments. Record the
+target, expected numeric GitHub actor ID, one emitter, attempt identity and
+a fresh opaque signal ID (32 lowercase hex digits) in the private checkpoint.
+Allocate one signal per attempt, independent of task data. Keep a single
+bounded fallback scheduled after the deadline with time for delivery.
+
+After [local handoff](#local-worker-handoff), run in the assigned worktree
+with the same ledger. Supply the actual final HEAD and the assigned base.
+
+```bash
+devxkit event wake-private --repo "$REPO" --task "$TASK" --worker "$WORKER" \
+  --base "$BASE" --head "$HEAD_SHA" --run-id "$RUN_ID" --signal-id "$SIGNAL_ID" \
+  --target-repo "$TARGET_REPO" --target-pr "$TARGET_PR" --actor-id "$ACTOR_ID"
+```
+
+The default reads only. A processed `ready` or `blocked` notice must match
+the exact attempt and current Git HEAD. Native `gh api` checks the account,
+the private repository and the PR's base repository, number and merged
+state. The scan requires a complete comment list matching the PR count.
+Each request has a 10-second timeout. At most ten pages of 100 comments
+are read, including the final short page. At 1,000 comments choose a fresh
+authorized destination before launch.
+
+The command returns compact JSON. Exit 0 covers `dry_run` (eligible),
+`already_sent` (one exact match by the expected actor) and `sent` (confirmed
+POST). Exit 1 covers `hold` for conflicting or incomplete evidence, including
+a foreign or duplicate match, and `unknown` for an uncertain POST. Only with
+explicit approval, repeat the command with `--apply` to recheck and send at
+most one top-level comment. Its entire body is
+`DXK-HEC-PRIVATE-WAKE v1 event=<signal-id>`. Keep the receipt and ledger local.
+
+Use one emitter per attempt. Concurrent invocations can race between the
+read and the POST. After `unknown`, re-read with the same arguments without
+`--apply` and reconcile delivery before any new decision. The Director checks
+the sender and checkpoint, deduplicates by comment ID and attempt, then
+reads the actual receipt and verifies the checkout and checks. The signal
+grants no authority and carries no result or CI evidence.
 
 ## Hosted completion
 

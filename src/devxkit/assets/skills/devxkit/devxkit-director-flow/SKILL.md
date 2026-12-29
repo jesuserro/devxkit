@@ -185,6 +185,12 @@ original receipt and ledger or the exact hosted run and delivery gate.
 Treat each comment as a wake hint only. Keep the bounded fallback below.
 See DXK `docs/events.md#optional-pr-comment-wakes` for the pilot protocol.
 
+For private work without a product PR, use DXK `docs/events.md#private-worker-wake`.
+Before launch, subscribe to the independent private merged PR and assign
+one emitter and one opaque ID per attempt. Record the actor and target in
+the private checkpoint. Use `devxkit event wake-private` for the worker
+signal only. Verify the receipt independently and keep CI evidence separate.
+
 An authorized scheduled check can wake a Director early or late. While attached,
 use one bounded native `devxkit event wait-receipt` for the exact worker attempt
 or `gh run watch` for the verified CI run. Record the true deadline and exact
