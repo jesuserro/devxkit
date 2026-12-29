@@ -140,6 +140,45 @@ The browser launch, navigation and assertion establish rendering.
 - Browser failures after reachability: inspect launch dependencies, browser
   version, test output and application assertions.
 
+## Offline static sites
+
+For a self-contained synthetic site with intermittent navigation timeouts,
+compare the server log and DOM assertions with the same check inside one
+container. Keep private apps, credentials and secrets off the bridge.
+
+From a disposable directory with only the site and trusted `check.cjs`,
+use the cached image and the stock Chromium binary or a matching mounted
+Playwright package. The check must consume `PLAYWRIGHT_BASE_URL` and verify
+the rendered page. Keep all assets local.
+
+```bash
+docker run --rm -i --pull=never --network none \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD:/site:ro" -w /site \
+  mcr.microsoft.com/playwright:v1.60.0-noble python3 - <<'PY'
+import os
+import subprocess
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+with ThreadingHTTPServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
+    os.environ["PLAYWRIGHT_BASE_URL"] = f"http://127.0.0.1:{server.server_port}/"
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        result = subprocess.run(["node", "check.cjs"])
+    finally:
+        server.shutdown()
+        thread.join()
+raise SystemExit(result.returncode)
+PY
+```
+
+The server uses container loopback and an ephemeral port. The context closes
+the socket after shutdown, including on test failure. No host port is
+published. For a separate bridge run, check the cleanup diagnostic and stop
+the host server. An offline pass alone does not establish a timeout cause.
+
 ## Changed routes and exact evidence
 
 Run a targeted browser check of the changed route first during iteration. After

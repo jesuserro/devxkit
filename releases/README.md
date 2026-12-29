@@ -10,6 +10,7 @@ repository. Private forge references are not public issue or PR identifiers.
 For current commands and migration guidance, use the [README](../README.md)
 and [migration guide](../docs/devxkit-migration.md).
 
+[DevXKit v1.22.19](v1.22.19.md) documents offline static site checks with Playwright.
 [DevXKit v1.22.18](v1.22.18.md) adds explicit private worker wakes.
 [DevXKit v1.22.17](v1.22.17.md) adds temporary route exclusions for observed provider rejections.
 [DevXKit v1.22.16](v1.22.16.md) clarifies worker preflight, ACP, receipts and CI wake diagnostics.
