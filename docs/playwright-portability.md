@@ -44,6 +44,54 @@ reachability evidence, not proof that every custom runtime image works.
 not shell quote parsing; avoid values containing whitespace. No second wrapper
 or project-specific networking code is required.
 
+## Offline static sites
+
+For a self-contained synthetic site, run the HTTP server and browser in the
+same container. This avoids the WSL host route and loopback bridge. Never
+expose private or authenticated apps, secrets or sensitive data through the
+bridge. Its listener accepts connections on all host interfaces.
+
+Run this example from a disposable directory containing only the static site
+and a trusted `check.cjs`. The check should navigate to
+`process.env.PLAYWRIGHT_BASE_URL` and assert the rendered DOM. Use the
+image's Chromium binary as in the stock smoke probe, or supply a matching
+Playwright package in the mount. The example uses a cached, version-pinned
+image and a read-only mount. All page resources must be available offline.
+
+```bash
+docker run --rm -i --pull=never --network none \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD:/site:ro" -w /site \
+  mcr.microsoft.com/playwright:v1.60.0-noble python3 - <<'PY'
+import os
+import subprocess
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+with ThreadingHTTPServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
+    os.environ["PLAYWRIGHT_BASE_URL"] = f"http://127.0.0.1:{server.server_port}/"
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        result = subprocess.run(["node", "check.cjs"])
+    finally:
+        server.shutdown()
+        thread.join()
+raise SystemExit(result.returncode)
+PY
+```
+
+The server binds an ephemeral port on container loopback before the check
+starts. The URL stays local to the container. The server shuts down and
+closes its socket even if the check fails. Docker removes the container
+without publishing a host port. For a bridge run, verify the CLI cleanup
+message and stop the separately started host server.
+
+A successful HTTP preflight covers one request. For intermittent navigation
+timeouts, compare the server's request log with browser timing and the final
+DOM. Repeat the same check offline to isolate the host route. A successful
+offline run alone cannot identify the cause of an earlier timeout.
+
 ## Reproducible acceptance
 
 ```bash
