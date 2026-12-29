@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from devxkit.events.ledger import ledger_path
+from tests.test_ci_runner import IDENT
 from tests.test_events import H1, H2, R, app, cli, make_repo, receipt_file
 
 SIGNAL = "a1" * 16
@@ -169,7 +170,7 @@ def test_local_holds_before_network(attempt):
     for signal in (SIGNAL.upper(), SIGNAL[:-1], SIGNAL + "0", "z" * 32):
         wake("hold", "--apply", **{"signal-id": signal})
     subprocess.run(
-        ["git", "commit", "--allow-empty", "-m", "move"], check=True, capture_output=True
+        ["git", *IDENT, "commit", "--allow-empty", "-m", "move"], check=True, capture_output=True
     )
     wake("hold", "--apply")
     assert not gh.calls
