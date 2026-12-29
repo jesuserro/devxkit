@@ -32,6 +32,11 @@ inferred:
   or check identity and compare the name with the premerge gate JSON.
 - assigned base, reviewed HEAD (full SHAs), unique run ID, private attempt
   directory, receipt path and separate completed check/artifact paths
+- for an authorized private worker wake, the independent private repository,
+  merged PR, expected actor ID, single emitter, preassigned 32-digit lowercase
+  hex signal ID and subscription confirmed before launch. Schedule the bounded
+  fallback after the deadline with a delivery margin. Match the wake to the
+  checkpoint and re-read the receipt. Track hosted CI separately.
 - pending tasks and their dependency order
 - last-updated timestamp
 

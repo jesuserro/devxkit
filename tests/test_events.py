@@ -1129,6 +1129,7 @@ def test_catalog_declares_event_command_effects() -> None:
     assert effects["devxkit event poll"] == ("WRITES", "NETWORK")
     assert effects["devxkit event run-once"] == ("WRITES", "NETWORK")
     assert effects["devxkit event status"] == ("READ_ONLY",)
+    assert effects["devxkit event wake-private"] == ("WRITES", "NETWORK")
 
 
 def test_pass_must_cover_every_committed_step(tmp_path: Path) -> None:

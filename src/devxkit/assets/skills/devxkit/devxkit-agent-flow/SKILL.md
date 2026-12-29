@@ -231,6 +231,14 @@ the Director independently verifies the gate. The worker needs its host
 online to send the signal. If delivery fails, report it through the agreed
 bounded fallback. See DXK `docs/events.md#optional-pr-comment-wakes`.
 
+For private work without a product PR, follow DXK `docs/events.md#private-worker-wake`.
+Use `devxkit event wake-private` with the exact processed attempt, final HEAD,
+preassigned opaque signal ID, independent private merged PR and expected
+actor from the checkpoint. Confirm the subscription before launch. Only the
+designated emitter may use `--apply` with explicit approval. After `unknown`,
+re-read without `--apply` before any further decision. This wake carries no
+task details, authority or CI evidence.
+
 For a committed full validation graph, preview `devxkit ci plan --parallel`
 and run `devxkit ci run --parallel --expected-head SHA` when authorized.
 Check dependencies and all named resource assumptions, including resources
