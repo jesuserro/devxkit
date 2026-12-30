@@ -333,8 +333,179 @@ def test_legacy_full_failure_has_no_recovery_proof(tmp_path: Path) -> None:
     root, head = make_repo(tmp_path, ["true", "false"])
     base = tmp_path / "evidence"
     original = runner.run_ci(root, head, evidence_base=base)
+    assert original.as_json()["recovery_capability"]["status"] == "undeclared"
     with pytest.raises(runner.CiRefusal, match="lacks current recovery proof"):
         _plan(root, base, original)
+    with pytest.raises(runner.CiRefusal, match="recovery is undeclared"):
+        _plan(root, base, original)
+
+
+def test_plan_and_run_report_recovery_capability_without_claiming_support(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root, head = make_repo(tmp_path, ["true", "false"])
+    monkeypatch.chdir(root)
+    planned = cli.invoke(app, ["ci", "plan", "--json", "--expected-head", head])
+    assert planned.exit_code == 0, planned.output
+    plan = json.loads(planned.stdout)
+    assert plan["schema_version"] == 1
+    assert plan["kind"] == "local_ci_plan"
+    capability = plan["recovery_capability"]
+    assert capability == {
+        "declared": False,
+        "status": "undeclared",
+        "execution": "sequential",
+        "reason": recovery.UNDECLARED_REASON,
+    }
+    text = cli.invoke(app, ["ci", "plan", "--expected-head", head])
+    assert text.exit_code == 0, text.output
+    assert "recovery: undeclared" in text.output
+    assert "lack current recovery proof" in text.output
+    assert "unsupported" not in text.output
+
+    evidence = tmp_path / "evidence"
+    ran = cli.invoke(
+        app, ["ci", "run", "--expected-head", head, "--evidence-dir", str(evidence), "--json"]
+    )
+    assert ran.exit_code == 1, ran.output
+    report = json.loads(ran.stdout)
+    assert report["schema_version"] == 1
+    assert report["kind"] == "local_ci_run"
+    assert report["mode"] == "full"
+    assert report["recovery_capability"] == capability
+    assert "proof_version" not in report
+    human = cli.invoke(
+        app, ["ci", "run", "--expected-head", head, "--evidence-dir", str(tmp_path / "human")]
+    )
+    assert human.exit_code == 1, human.output
+    assert "recovery: undeclared" in human.output
+
+
+def test_declared_sequential_recovery_capability_does_not_claim_ready_recovery(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root, head, base, original = _fixture(tmp_path)
+    monkeypatch.chdir(root)
+    planned = json.loads(cli.invoke(app, ["ci", "plan", "--json", "--expected-head", head]).stdout)
+    capability = planned["recovery_capability"]
+    assert planned["schema_version"] == 1
+    assert capability["declared"] is True
+    assert capability["status"] == "declared"
+    assert capability["execution"] == "sequential"
+    assert "can record exact-step proof" in capability["reason"]
+    assert capability["status"] != "available"
+    payload = original.as_json()
+    assert payload["recovery_capability"] == capability
+    assert payload["proof_version"] == recovery.PROOF_VERSION
+    recovered = cli.invoke(
+        app,
+        [
+            "ci",
+            "plan",
+            "--recover-from",
+            original.run_id,
+            "--expected-head",
+            head,
+            "--evidence-dir",
+            str(base),
+            "--json",
+        ],
+    )
+    assert recovered.exit_code == 0, recovered.output
+    preview = json.loads(recovered.stdout)
+    assert preview["schema_version"] == 1
+    assert preview["recovery"]["reuse"] == [1, 2]
+    assert preview["recovery_capability"]["status"] == "declared"
+
+
+def test_parallel_plan_and_receipt_distinguish_unsupported_recovery(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from tests.test_ci_parallel import _node, _repo
+
+    root, head = _repo(tmp_path, ["true", "false"], [_node(1, "first"), _node(2, "second")])
+    monkeypatch.chdir(root)
+    planned = cli.invoke(app, ["ci", "plan", "--parallel", "--json", "--expected-head", head])
+    assert planned.exit_code == 0, planned.output
+    plan = json.loads(planned.stdout)
+    assert plan["schema_version"] == 1
+    assert plan["execution"] == "parallel"
+    capability = plan["recovery_capability"]
+    assert capability["status"] == "unsupported"
+    assert capability["execution"] == "parallel"
+    assert capability["reason"] == recovery.PARALLEL_REASON
+    assert capability["declared"] is False
+    text = cli.invoke(app, ["ci", "plan", "--parallel", "--expected-head", head])
+    assert "recovery: unsupported" in text.output
+    assert "parallel receipts cannot supply recovery proof" in text.output
+    assert "lack current recovery proof" not in text.output
+
+    evidence = tmp_path / "evidence"
+    ran = runner.run_ci(root, head, parallel=True, evidence_base=evidence)
+    payload = ran.as_json()
+    assert payload["recovery_capability"] == capability
+    assert "proof_version" not in payload
+    with pytest.raises(runner.CiRefusal, match="parallel receipts cannot supply recovery proof"):
+        runner.run_ci(root, head, recover_from=ran.run_id, evidence_base=evidence)
+    refused = cli.invoke(
+        app,
+        [
+            "ci",
+            "recover",
+            ran.run_id,
+            "--expected-head",
+            head,
+            "--evidence-dir",
+            str(evidence),
+            "--json",
+        ],
+    )
+    assert refused.exit_code == 2
+    reasons = json.loads(refused.stdout)["reasons"]
+    assert reasons == ["recovery_unavailable: parallel receipts cannot supply recovery proof"]
+    sequential = runner.run_ci(root, head, evidence_base=tmp_path / "seq")
+    with pytest.raises(runner.CiRefusal, match="lacks current recovery proof"):
+        runner.run_ci(root, head, recover_from=sequential.run_id, evidence_base=tmp_path / "seq")
+    with pytest.raises(runner.CiRefusal, match="recovery is undeclared"):
+        runner.run_ci(root, head, recover_from=sequential.run_id, evidence_base=tmp_path / "seq")
+
+    declared_root = tmp_path / "declared"
+    declared_root.mkdir()
+    declared, declared_head, _, _ = _fixture(declared_root)
+    config = declared / ".project.toml"
+    with config.open("a") as stream:
+        stream.write(
+            "\n[devxkit.agent.validation.parallel]\n"
+            "max_parallel = 2\ngroups = { checks = 2 }\nresources = {}\n"
+            'steps = [{index=1, id="one", group="checks", needs=[], resources=[]}, '
+            '{index=2, id="two", group="checks", needs=[], resources=[]}, '
+            '{index=3, id="three", group="checks", needs=[], resources=[]}, '
+            '{index=4, id="four", group="checks", needs=[], resources=[]}]\n'
+        )
+    _git(declared, "add", ".project.toml")
+    _git(declared, "commit", "-m", "graph")
+    declared_head = _git(declared, "rev-parse", "HEAD")
+    monkeypatch.chdir(declared)
+    parallel_plan = json.loads(
+        cli.invoke(
+            app, ["ci", "plan", "--parallel", "--json", "--expected-head", declared_head]
+        ).stdout
+    )
+    assert parallel_plan["recovery_capability"]["declared"] is True
+    assert parallel_plan["recovery_capability"]["status"] == "unsupported"
+    assert parallel_plan["recovery_capability"]["reason"] == recovery.PARALLEL_REASON
+    concurrent = runner.run_ci(
+        declared, declared_head, parallel=True, evidence_base=tmp_path / "declared-par"
+    )
+    assert concurrent.as_json()["recovery_capability"]["status"] == "unsupported"
+    assert "proof_version" not in concurrent.as_json()
+    with pytest.raises(runner.CiRefusal, match="parallel receipts cannot supply recovery proof"):
+        runner.run_ci(
+            declared,
+            declared_head,
+            recover_from=concurrent.run_id,
+            evidence_base=tmp_path / "declared-par",
+        )
 
 
 def _amend(root: Path) -> str:

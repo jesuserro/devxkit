@@ -192,6 +192,7 @@ class RunReport:
     proof_version: int | None = None
     tree_proof: dict[str, Any] | None = None
     recovery: dict[str, Any] | None = None
+    recovery_capability: dict[str, Any] | None = None
     observation: dict[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
@@ -238,6 +239,8 @@ class RunReport:
         if self.recovery is not None:
             payload["recovery"] = self.recovery
             payload["coverage"] = "full_contract" if self.result == "covered" else "incomplete"
+        if self.recovery_capability is not None:
+            payload["recovery_capability"] = self.recovery_capability
         return payload
 
 
@@ -423,6 +426,8 @@ def plan_json(
     *,
     graph: Graph | None = None,
 ) -> dict[str, Any]:
+    from . import recovery
+
     payload = {
         "schema_version": CI_SCHEMA_VERSION,
         "generator": f"{CI_GENERATOR} plan",
@@ -456,6 +461,9 @@ def plan_json(
     payload["execution"] = "parallel" if graph is not None else "sequential"
     if graph is not None:
         payload["graph"] = graph.evidence()
+    payload["recovery_capability"] = recovery.capability(
+        ws, parallel=graph is not None, selective=selection is not None
+    )
     return payload
 
 
@@ -762,7 +770,7 @@ def verify_full_pass_steps(ws: Workspace, payload: dict[str, Any]) -> bool:
 def _run_parallel(
     ws: Workspace, graph: Graph, evidence_base: Path | None, timeout: float, guards: tuple[int, ...]
 ) -> RunReport:
-    from . import parallel
+    from . import parallel, recovery
 
     with parallel.cancellation() as token:
         if drift := checked_drift(ws):
@@ -782,6 +790,7 @@ def _run_parallel(
             telemetry.utc_now(),
             steps=[StepResult(s.index, s.command, s.mode, "not_run") for s in ws.steps],
             scrubbed_env_count=scrubbed,
+            recovery_capability=recovery.capability(ws, parallel=True),
             observation={
                 "version": 2,
                 "runner": telemetry.process_identity(os.getpid()),
@@ -949,6 +958,7 @@ def _run_sequential(
         mode="composite" if recovery_plan else (decision.mode if decision else "full"),
         proof_version=recovery.PROOF_VERSION if contract is not None else None,
         recovery=recovery_plan.as_json(ws) if recovery_plan else None,
+        recovery_capability=recovery.capability(ws, selective=selective),
         selection=selection_evidence,
         steps=[StepResult(s.index, s.command, s.mode, "not_run") for s in ws.steps],
     )

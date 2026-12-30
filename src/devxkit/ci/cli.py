@@ -191,6 +191,10 @@ def plan_command(
                 typer.echo("selective: FULL FALLBACK")
                 for reason in decision.reasons:
                     typer.echo(f"  - {reason}")
+        capability = recovery.capability(
+            ws, parallel=graph is not None, selective=decision is not None
+        )
+        typer.echo(f"recovery: {capability['status']} ({capability['reason']})")
         typer.echo("READY" if not ws.blockers else "NOT READY")
         for blocker in ws.blockers:
             typer.echo(f"  - {blocker}")
@@ -429,6 +433,9 @@ def render_report(data: dict) -> str:
         lines.append(f"recovery decision: {lineage.get('reason')}")
         if lineage.get("verification"):
             lines.append(str(lineage["verification"]))
+    capability = data.get("recovery_capability")
+    if isinstance(capability, dict) and capability.get("status"):
+        lines.append(f"recovery: {capability.get('status')} ({capability.get('reason')})")
     selection = data.get("selection")
     if isinstance(selection, dict) and selection.get("requested"):
         if selection.get("mode") == "selective":
