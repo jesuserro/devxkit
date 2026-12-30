@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -211,6 +212,49 @@ def load_contract(ws: runner.Workspace) -> Contract | None:
     return Contract(steps, tuple(sorted(paths)))
 
 
+UNDECLARED_REASON = (
+    "no recovery contract is declared; sequential receipts lack current recovery proof"
+)
+PARALLEL_REASON = "parallel receipts cannot supply recovery proof"
+DECLARED_REASON = "recovery contract is declared; sequential full runs can record exact-step proof"
+UNVERIFIED_REASON = "recovery contract could not be verified; no recovery proof is claimed"
+
+
+def capability(
+    ws: runner.Workspace, *, parallel: bool = False, selective: bool = False
+) -> dict[str, Any]:
+    """Describe recovery visibility without recording or claiming proof."""
+    declared = False
+    status = "undeclared"
+    reason = UNDECLARED_REASON
+    execution = "parallel" if parallel else "sequential"
+    if ws.config_sha256 is None or not ws.steps:
+        status = "unverified"
+        reason = UNVERIFIED_REASON
+    else:
+        try:
+            contract = load_contract(ws)
+        except (OSError, ValueError, runner.CiRefusal):
+            status = "unverified"
+            reason = UNVERIFIED_REASON
+        else:
+            if contract is not None:
+                declared = True
+                status = "declared"
+                reason = DECLARED_REASON
+            if selective and status != "unverified":
+                reason = f"{reason}; recovery requires a single full run"
+    if parallel:
+        status = "unsupported"
+        reason = PARALLEL_REASON
+    return {
+        "declared": declared,
+        "status": status,
+        "execution": execution,
+        "reason": reason,
+    }
+
+
 def record_step(
     declaration: StepContract, before: dict, after: dict, passed: bool
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -393,6 +437,13 @@ def plan(
         if isinstance(observation, dict) and observation.get("execution") == "parallel":
             raise ProofUnavailable("parallel receipts cannot supply recovery proof")
         if payload.get("proof_version") != PROOF_VERSION:
+            undeclared = False
+            with contextlib.suppress(OSError, ValueError, runner.CiRefusal):
+                undeclared = load_contract(ws) is None
+            if undeclared:
+                raise ProofUnavailable(
+                    "source lacks current recovery proof; recovery is undeclared"
+                )
             raise ProofUnavailable("source lacks current recovery proof")
         seal, _ = read_file(run_dir / "recovery-seal.json", private=True, limit=128)
         if json.loads(seal) != {"sha256": receipt_sha}:

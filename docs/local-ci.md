@@ -11,8 +11,8 @@ For read-only live and historical receipts, see [CI observability](ci-observabil
 
 | Command | Effect |
 |---------|--------|
-| `devxkit ci plan [--expected-head SHA] [--base SHA --selective] [--json]` | Read-only. Lists the commands that would run, how each would be executed, any blockers, and — with `--base SHA --selective` — the changed-path impact decision (subset or full fallback, with reasons). Exit 1 when not ready; exit 2 when the selective request itself is refused. |
-| `devxkit ci run --expected-head SHA [--timeout-seconds N] [--evidence-dir DIR] [--base SHA --selective] [--json]` | Runs the commands and writes private evidence. Commands may create project artifacts. With `--base SHA --selective`, runs only the commands the committed impact contract selects (full fallback on any ambiguity). |
+| `devxkit ci plan [--expected-head SHA] [--base SHA --selective] [--json]` | Read-only. Lists the commands that would run, how each would be executed, any blockers, recovery capability for this contract and execution mode, and — with `--base SHA --selective` — the changed-path impact decision (subset or full fallback, with reasons). Exit 1 when not ready; exit 2 when the selective request itself is refused. |
+| `devxkit ci run --expected-head SHA [--timeout-seconds N] [--evidence-dir DIR] [--base SHA --selective] [--json]` | Runs the commands and writes private evidence, including the same recovery capability recorded by `plan`. Commands may create project artifacts. With `--base SHA --selective`, runs only the commands the committed impact contract selects (full fallback on any ambiguity). |
 | `devxkit ci plan\|run --parallel --expected-head SHA [--json]` | Previews or executes the committed bounded full graph. The preview is read-only. |
 | `devxkit ci plan --recover-from RUN_ID --expected-head SHA [--tree-equivalent] [--evidence-dir DIR] [--json]` | Verifies the source receipt and logs, then lists the verified prefix and the commands that would execute. Read-only. |
 | `devxkit ci recover RUN_ID --expected-head SHA [--tree-equivalent] [--timeout-seconds N] [--evidence-dir DIR] [--json]` | Rechecks the recovery decision, executes its suffix sequentially, and writes a new composite receipt. |
@@ -180,6 +180,14 @@ hosted checks and never replaces the full gate for integration decisions.
 
 ## Exact-step recovery (opt-in)
 
+`ci plan` and `ci run` report `recovery_capability` before any recovery attempt.
+An undeclared contract is shown as `undeclared` because a sequential receipt
+then lacks current recovery proof. A parallel invocation is shown as
+`unsupported` because parallel receipts cannot supply recovery proof. A
+declared sequential contract is shown as `declared`; that records proof for a
+later exact-step check and does not itself prove that `ci recover` will
+succeed. Additive `schema_version: 1` fields keep older receipts readable.
+
 Add a recovery declaration to the committed validation contract, keeping the
 existing command order. Run the full gate once with `ci run --expected-head SHA`
 to record proof. After an ordinary failure, address a retryable condition
@@ -254,8 +262,10 @@ receipt uses `kind: "local_ci_composite"` and `mode: "composite"`, with
 describes the completed recovery at the time it ran. `status` displays it as
 historical coverage and exits 1. Delivery, workers and local CI events continue
 to require single-run evidence for a full local PASS. Hosted checks remain
-independent. Selective, unsealed, and composite receipts cannot be recovery
-sources.
+independent. Selective, unsealed, parallel and composite receipts cannot be
+recovery sources. A sequential receipt without current recovery proof is
+refused as `source lacks current recovery proof`; when no contract is declared
+the refusal also says `recovery is undeclared`.
 
 ### Tree-equivalent recovery after a metadata-only amend
 
@@ -438,8 +448,10 @@ no project-specific knowledge of safe overlap.
 Parallel execution produces an ordinary `mode: full` receipt when every
 obligation runs at the target revision. Use the sequential invocation for
 selective execution and recovery. Parallel receipts cannot supply recovery
-proofs, including tree-equivalent recovery. The graph and simultaneous step
-states live in the private atomic receipt. Use [CI observability](ci-observability.md)
+proofs, including tree-equivalent recovery. `ci plan --parallel` and
+`ci run --parallel` report that unsupported recovery capability before
+execution. The graph and simultaneous step states live in the private atomic
+receipt. Use [CI observability](ci-observability.md)
 for execution, wait and performance fields.
 
 ### Ownership and cleanup
