@@ -291,7 +291,10 @@ The versioned source is this DevXKit package. `devxkit skills install --dry-run`
 previews installation; `devxkit skills install --target PATH` or
 `devxkit skills export PATH` copies the same skill tree and ownership manifest to
 an explicit catalog. Install only when requested. Updates preserve locally
-modified/unmanaged entries by reporting conflicts. Verify native discovery in
-the actual installed harness: DevXKit's own `skills show` is not proof that an
-agent loaded an exported copy. Keep consumer domain rules and credentials out
-of this portable skill.
+modified/unmanaged entries by reporting conflicts. After the default install,
+reconcile Claude Code's user catalog with
+`devxkit skills install --target ~/.claude/skills` (dry-run first; refuse
+conflicts); see director-flow `references/skill-lifecycle.md`. Verify native
+discovery in the actual installed harness: DevXKit's own `skills show` is not
+proof that an agent loaded an exported copy. Keep consumer domain rules and
+credentials out of this portable skill.
