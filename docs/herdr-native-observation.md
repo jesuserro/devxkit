@@ -93,6 +93,24 @@ devxkit herdr native-launch \
 devxkit herdr native-launch ... --core-socket "$CORE_PROFILE_SOCKET" --apply
 ```
 
+When the scoped instructions are long, keep `--argv` short and point at the
+complete private task file. Write the full assignment to an owner-only file
+outside the public tree, then launch with a short argument that tells the
+provider to read that file:
+
+```bash
+devxkit herdr native-launch \
+  --app-exe "$APP_EXE" --machine wsl \
+  --space "$SPACE_ID" --folder "$WORKTREE" \
+  --argv '["claude","Read and follow the complete scoped task in /private/<task>/task.md"]' \
+  --name "claude #<issue>"
+```
+
+Dry-run first. A long argv entry is refused with `HOLD: argv entries are invalid`.
+A short task-file argument passed dry-run and applied with the existing
+placement and duplicate-writer checks. Preserve that guard; do not raise the
+limit or add another launcher.
+
 `native-launch` calls App `do tab.new` with explicit `space`, `folder`, `argv`,
 `name` and `focus` (default false). It refuses Cursor IDE / editor GUI argv,
 requires an exact linked worktree in the selected space Git family and an explicit Core profile socket on apply; refuses a second tab at that folder cwd and checks the new terminal against App and Core evidence,

@@ -24,6 +24,24 @@ No external skill-creator tool is required.
   manifest, conflicts reported, never overwritten).
 - Install only when requested.
 
+## Claude Code user catalog
+Claude Code reads its native user catalog at `~/.claude/skills`. After the
+normal `devxkit skills install` into the default `~/.agents/skills` catalog,
+reconcile that Claude catalog from the same packaged source:
+
+```bash
+devxkit skills install --target ~/.claude/skills --dry-run
+devxkit skills install --target ~/.claude/skills
+```
+
+Dry-run first. If the preview reports conflicts, refuse apply and resolve the
+locally modified or unmanaged entries. A conflict-free repeat is idempotent
+(`unchanged`). The shared `~/.agents/skills` catalog alone was insufficient
+for native discovery in tested Claude Code 2.1.358. After install, verify in
+Claude Code itself with `/skills`; `devxkit skills show` is not proof the
+harness loaded the copy. Dogfood `/skills` listed all nine packaged DXK skills
+after this reconciliation. Keep packaged DXK assets as the single source.
+
 ## Discovery: native vs ChatGPT project instructions
 - **Native discovery** (Codex, Claude Code, OpenCode): the harness reads its own
   skill catalog. Installing/exporting is not proof it loaded the skill; verify

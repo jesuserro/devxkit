@@ -24,9 +24,13 @@ devxkit herdr native-launch \
 Dry-run is the default. Apply requires the explicit Core profile socket for
 the selected machine. Use `--apply` only after the plan is HOLD-free and
 authorized. Pass explicit App space id, absolute managed-worktree folder and
-JSON argv. Do not open Cursor IDE, do not start a second writer, and do not
-silently fall back to Desktop Commander or a bare CLI when App launch fails —
-report HOLD (or an explicitly approved fallback with the gap recorded).
+JSON argv. When the assignment is long, keep argv short and reference the
+complete private scoped task file; a long argv entry is refused with
+`HOLD: argv entries are invalid`. Preserve that guard. See
+`docs/herdr-native-observation.md`. Do not open Cursor IDE, do not start a
+second writer, and do not silently fall back to Desktop Commander or a bare
+CLI when App launch fails — report HOLD (or an explicitly approved fallback
+with the gap recorded).
 
 Supported argv providers for this contract include `codex`, `claude`,
 `cursor-agent` / `agent`, `opencode` and `pi`. Verify the installed binary

@@ -82,8 +82,19 @@ devxkit skills install
 ```
 
 The default target is `~/.agents/skills`; use `--target PATH` when an agent uses
-another catalog. For a configuration manager or another explicit destination,
-use the equivalent export surface:
+another catalog. Claude Code 2.1.358 did not treat that shared catalog as
+sufficient native discovery. After the default install, reconcile its user
+catalog from the same packaged source (dry-run first; refuse conflicts):
+
+```bash
+devxkit skills install --target ~/.claude/skills --dry-run
+devxkit skills install --target ~/.claude/skills
+```
+
+Then confirm the nine packaged DXK skills in Claude Code `/skills`. The packaged
+`devxkit-director-flow` reference `skill-lifecycle.md` is the procedure source.
+For a configuration manager or another explicit destination, use the equivalent
+export surface:
 
 ```bash
 devxkit skills export "$HOME/.config/ai/skills/devxkit" --dry-run
