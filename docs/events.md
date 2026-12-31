@@ -20,6 +20,7 @@ Pending and retrying are explicit statuses, never completion.
 |---------|--------|
 | `devxkit event poll [--repo OWNER/REPO]... [--source NAME]... [--receipt PATH]... [--branch NAME] [--max-runs N] [--max-issues N] [--max-dependency-calls N] [--timeout S] [--evidence-dir DIR] [--ledger-dir DIR] [--dry-run] [--json]` | Read every enabled source once and record new events. |
 | `devxkit event run-once` (same options) `[--max-events N] [--max-attempts N]` | Poll, then process pending events through the single built-in handler, one transaction per event. |
+| `devxkit event write-receipt --receipt PATH --repo OWNER/REPO --task N --worker NAME --run-id ID --base SHA --head SHA --result RESULT --summary TEXT --next-decision TEXT [--json]` | Write one owner-only ready/blocked receipt. No ledger or network. |
 | `devxkit event wait-receipt --repo OWNER/REPO --task N --worker NAME --base SHA --run-id ID [--head SHA] [--timeout S] [--ledger-dir DIR] [--json]` | Wait for a processed ready/blocked notice for one attempt. |
 | `devxkit event wake-private --repo OWNER/REPO --task N --worker NAME --base SHA --head SHA --run-id ID --signal-id HEX --target-repo OWNER/REPO --target-pr N --actor-id N [--ledger-dir DIR] [--apply] [--json]` | Check an opaque private wake. Only explicit `--apply` can post. |
 | `devxkit event status [--ledger-dir DIR] [--max-events N] [--json]` | Read-only ledger snapshot: counts, checkpoints, recent events, explicit errors. |
@@ -74,8 +75,38 @@ Completion is only ever explicit:
 The Director chooses a positive task number and a unique `run_id` for each
 assignment (including retries), along with repository, worker and assigned
 base SHA. Allocate a unique private attempt directory (mode `0700`) outside
-the checkout. The worker writes a JSON receipt there atomically (same-directory
-temporary file with mode `0600`, fsync, rename). Keep detailed artifacts, check
+the checkout. Prefer the native producer over hand-edited JSON:
+
+```bash
+# ready: exact Git HEAD, numeric task, compact summary
+devxkit event write-receipt --receipt "$ATTEMPT/receipt.json" \
+  --repo owner/repo --task 21 --worker codex --run-id assignment-21-attempt-1 \
+  --base aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  --head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+  --result ready \
+  --summary "Focused tests passed; see report.md" \
+  --next-decision "Review exact HEAD and decide whether to publish"
+
+# blocked: same identity, exact current HEAD, blocker in summary
+devxkit event write-receipt --receipt "$ATTEMPT/receipt.json" \
+  --repo owner/repo --task 21 --worker codex --run-id assignment-21-attempt-1 \
+  --base aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  --head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+  --result blocked \
+  --summary "Validation blocked: missing fixture" \
+  --next-decision "Provide the fixture or reassign"
+```
+
+The producer requires the current worktree, an existing owner-only `0700`
+attempt directory outside the checkout, and a new receipt path. It generates
+UTC `completed_at`, writes a same-directory temporary file with mode `0600`,
+fsyncs, validates that file with the existing ledger parser, then publishes
+with an atomic no-clobber link. It refuses an existing final path, a symlink,
+invalid identity or text, and it never truncates summary or next-decision.
+HEAD and result come only from the caller: nothing is inferred from process
+logs. The command does not touch the ledger or the network. Keep detailed
+worker notes in a separate `report.md`. Use a numeric task and verify the
+exact Git HEAD before writing. Keep detailed artifacts, check
 outputs and build environments in separate paths in that attempt directory;
 never reuse a previous attempt's output or build environment. Record the
 expected current HEAD for validation (pass `--expected-head SHA` to

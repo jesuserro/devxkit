@@ -58,8 +58,9 @@ Re-read, in this order, and trust only what is re-proven:
 4. Exact-head local CI: `devxkit ci status` (evidence must name the current
    HEAD, tree and config) and, when authorized, hosted checks for that SHA.
 5. Event evidence: follow DXK `docs/events.md#local-worker-handoff`.
-   The worker writes the private atomic 0600 receipt in a unique attempt
-   directory outside the checkout and submits it with
+   The worker writes the private receipt with `devxkit event write-receipt`
+   in a unique 0700 attempt directory outside the checkout (see DXK
+   `docs/events.md#local-worker-handoff`) and submits it with
    `devxkit event run-once --source worker-receipts --receipt "$RECEIPT" --json`.
    The Director uses `devxkit event wait-receipt --repo OWNER/REPO --task N
    --worker NAME --base SHA --run-id ID --head SHA --timeout 120 --json`

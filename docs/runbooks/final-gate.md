@@ -85,9 +85,10 @@ For a native Herdr worker, record the repository, task, assigned worktree,
 base SHA, known HEAD, worker, run ID, ledger and deadline before stepping
 away. While connected, use one `devxkit event wait-receipt` for that identity
 with a timeout within the remaining time. Have the worker leave a private receipt
-outside the checkout; each new attempt writes a new receipt file and never
-overwrites an earlier one. At a bounded scheduled check, read the receipt from that
-worktree using the [worker handoff commands](../events.md#local-worker-handoff).
+outside the checkout with `devxkit event write-receipt`; each new attempt writes
+a new receipt file and never overwrites an earlier one. At a bounded scheduled
+check, read the receipt from that worktree using the
+[worker handoff commands](../events.md#local-worker-handoff).
 The workstation must be reachable for this path; the hosted PR path above is
 independent.
 

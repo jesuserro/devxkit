@@ -14,6 +14,7 @@ from devxkit.tasks.models import REPO_RE
 from . import private_wake, runner, sources
 from .ledger import LedgerError
 from .models import ALL_SOURCES, EVENTS_SCHEMA_VERSION
+from .receipt import ReceiptRefusal, write_receipt
 
 app = typer.Typer(
     help="Bounded durable event ledger; no daemon, no automatic actions.",
@@ -306,6 +307,53 @@ def status_command(
         typer.echo(render_status(payload), nl=False)
     if not payload["found"]:
         raise typer.Exit(code=1)
+
+
+@app.command(name="write-receipt")
+def write_receipt_command(
+    receipt: Annotated[
+        Path, typer.Option("--receipt", help="Final receipt path in a 0700 attempt directory.")
+    ],
+    repo: Annotated[str, typer.Option("--repo", help="Explicit OWNER/REPO.")],
+    task: Annotated[str, typer.Option("--task", help="Positive integer task number.")],
+    worker: Annotated[str, typer.Option("--worker")],
+    run_id: Annotated[str, typer.Option("--run-id")],
+    base: Annotated[str, typer.Option("--base", help="Assigned full base SHA.")],
+    head: Annotated[str, typer.Option("--head", help="Exact current full HEAD SHA.")],
+    result: Annotated[str, typer.Option("--result", help="ready or blocked.")],
+    summary: Annotated[str, typer.Option("--summary", help="Nonempty text, max 300 characters.")],
+    next_decision: Annotated[
+        str, typer.Option("--next-decision", help="Nonempty text, max 300 characters.")
+    ],
+    as_json: JSON_OUTPUT_OPTION = False,
+) -> None:
+    """Write one owner-only ready/blocked receipt. No ledger, network or inference.
+
+    Required fields are taken only from the caller. The existing receipt parser
+    must accept the temporary file before atomic no-clobber publication. Exit:
+    0 written, 2 refused (no final receipt).
+    """
+    try:
+        payload = write_receipt(
+            Path.cwd(),
+            receipt=receipt,
+            repo=repo,
+            task=task,
+            worker=worker,
+            run_id=run_id,
+            base=base,
+            head=head,
+            result=result,
+            summary=summary,
+            next_decision=next_decision,
+        )
+    except ReceiptRefusal as error:
+        _refuse(error.reasons, as_json)
+        return
+    if as_json:
+        echo_json(payload, sort_keys=True)
+    else:
+        typer.echo(f"devxkit event write-receipt: wrote {payload['receipt']}")
 
 
 @app.command(name="wait-receipt")

@@ -450,7 +450,7 @@ def worker_receipts_outcome(paths: list[Path]) -> SourceOutcome:
         return result
     result.observed = len(paths)
     for path in paths:
-        event = _parse_receipt(path)
+        event = parse_receipt(path)
         if isinstance(event, Event):
             result.events.append(event)
         else:
@@ -465,8 +465,12 @@ def worker_receipts_outcome(paths: list[Path]) -> SourceOutcome:
     return result
 
 
-def _parse_receipt(path: Path) -> Event | str:
-    """Return an :class:`Event` or an explicit human-readable refusal reason."""
+def parse_receipt(path: Path) -> Event | str:
+    """Return an :class:`Event` or an explicit human-readable refusal reason.
+
+    This is the single source of truth for worker-receipt identity and file
+    safety. Producers must publish only after this parser accepts the file.
+    """
     try:
         data, _mode = recovery.read_file(path.absolute(), private=True, limit=RECEIPT_MAX_BYTES)
         raw = json.loads(data.decode("utf-8"))
