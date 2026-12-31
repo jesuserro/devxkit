@@ -33,7 +33,7 @@ from typing import Any
 from devxkit.agent.observability import ProcFS
 from devxkit.ci.runner import _git_env
 from devxkit.events.runner import origin_repo
-from devxkit.events.sources import _parse_receipt
+from devxkit.events.sources import parse_receipt
 
 from . import procs
 from .policy import RoutingPolicy
@@ -568,7 +568,7 @@ def _receipt_evidence(path: Path | None, record: dict[str, Any]) -> dict[str, An
     """Parse a previous-owner receipt (events semantics); evidence only, never authority."""
     if path is None:
         return None
-    parsed = _parse_receipt(path)
+    parsed = parse_receipt(path)
     if isinstance(parsed, str):
         return {"accepted": False, "problem": parsed}
     evidence = parsed.evidence

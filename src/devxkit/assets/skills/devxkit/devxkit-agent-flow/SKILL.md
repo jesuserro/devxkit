@@ -210,11 +210,12 @@ Return exact worktree, branch/detached HEAD, starting and current HEAD, changed
 paths, test evidence, limitations and suggested CI/publication gates. A dirty
 tree's diff is part of its identity: HEAD alone does not identify tested edits.
 For a native receipt handoff, follow DXK `docs/events.md#local-worker-handoff`:
-use a unique attempt directory outside the checkout, an atomic owner-only
-receipt, and `devxkit event run-once --source worker-receipts --receipt
-"$RECEIPT" --json` from the assigned worktree. Keep check artifacts separate
-and bind them to the expected current HEAD. Check the receipt's serialized
-size before rename (maximum 65,536 bytes). Keep the report separate.
+write the receipt with `devxkit event write-receipt` (numeric task, exact Git
+HEAD, ready or blocked, summary and next-decision at most 300 characters) in
+a unique 0700 attempt directory outside the checkout, keep worker detail in a
+separate report, then run `devxkit event run-once --source worker-receipts
+--receipt "$RECEIPT" --json` from the assigned worktree. Bind checks to the
+expected current HEAD. Do not hand-edit receipt JSON.
 Respect the assignment's stop point. If instructed to leave a diff, stop there;
 do not commit, push or create a PR as a side effect of this recipe.
 
